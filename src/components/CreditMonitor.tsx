@@ -23,7 +23,7 @@ export const CreditMonitor: React.FC<CreditMonitorProps> = ({ onTopUpClick }) =>
     apiCallsCount: 18,
     rateLimitStatus: 'optimal',
     lastUpdated: Date.now(),
-    geminiModel: 'gemini-3.8-flash & 3.8-live',
+    geminiModel: 'gemini-4-hydrogen & 3.8-live',
   });
 
   const [isOpen, setIsOpen] = useState(false);
@@ -177,7 +177,7 @@ export const CreditMonitor: React.FC<CreditMonitorProps> = ({ onTopUpClick }) =>
             </div>
             <div className="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800">
               <span className="text-slate-400 block text-[10px]">Primary Models</span>
-              <span className="font-bold text-emerald-400 truncate block">gemini-3.8-flash</span>
+              <span className="font-bold text-emerald-400 truncate block">{stats.geminiModel || 'gemini-4-hydrogen'}</span>
             </div>
             <div className="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800">
               <span className="text-slate-400 block text-[10px]">Rate Limit Tier</span>

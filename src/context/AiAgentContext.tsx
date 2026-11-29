@@ -63,9 +63,15 @@ export const AiAgentProvider: React.FC<{
   const outputAudioCtxRef = useRef<AudioContext | null>(null);
   const micStreamRef = useRef<MediaStream | null>(null);
   const scriptProcessorRef = useRef<ScriptProcessorNode | null>(null);
+  const micSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
+  const activeAudioSourcesRef = useRef<Set<AudioBufferSourceNode>>(new Set());
   const nextStartTimeRef = useRef<number>(0);
   const isMutedRef = useRef<boolean>(false);
-  const speakingTimeoutRef = useRef<any>(null);
+  const isLiveReadyRef = useRef<boolean>(false);
+  const liveTranscriptRef = useRef<TranscriptItem[]>([]);
+  const activeModelTurnIdRef = useRef<string | null>(null);
+  const activeUserTurnIdRef = useRef<string | null>(null);
+  const speakingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const currentTabRef = useRef<string>(activeTab);
 
   useEffect(() => {
@@ -76,18 +82,50 @@ export const AiAgentProvider: React.FC<{
     isMutedRef.current = isMicMuted;
   }, [isMicMuted]);
 
+  useEffect(() => {
+    liveTranscriptRef.current = liveTranscript;
+  }, [liveTranscript]);
+
   const toggleMute = useCallback(() => {
     setIsMicMuted(prev => !prev);
   }, []);
 
   const clearTranscript = useCallback(() => {
+    activeModelTurnIdRef.current = null;
+    activeUserTurnIdRef.current = null;
     setLiveTranscript([]);
+  }, []);
+
+  const stopAllQueuedAudio = useCallback(() => {
+    activeAudioSourcesRef.current.forEach(source => {
+      try {
+        source.stop();
+        source.disconnect();
+      } catch {
+        // ignore already stopped
+      }
+    });
+    activeAudioSourcesRef.current.clear();
+    if (outputAudioCtxRef.current) {
+      nextStartTimeRef.current = outputAudioCtxRef.current.currentTime;
+    } else {
+      nextStartTimeRef.current = 0;
+    }
+    if (speakingTimeoutRef.current) {
+      clearTimeout(speakingTimeoutRef.current);
+      speakingTimeoutRef.current = null;
+    }
+    setIsModelSpeaking(false);
   }, []);
 
   const playRawPcmChunk = useCallback((base64Audio: string) => {
     try {
       const outputCtx = outputAudioCtxRef.current;
       if (!outputCtx) return;
+
+      if (outputCtx.state === 'suspended') {
+        outputCtx.resume().catch(() => {});
+      }
 
       const binary = atob(base64Audio);
       const bytes = new Uint8Array(binary.length);
@@ -96,6 +134,8 @@ export const AiAgentProvider: React.FC<{
       }
 
       const pcm16 = new Int16Array(bytes.buffer);
+      if (pcm16.length === 0) return;
+
       const audioBuffer = outputCtx.createBuffer(1, pcm16.length, 24000);
       const channelData = audioBuffer.getChannelData(0);
 
@@ -112,6 +152,11 @@ export const AiAgentProvider: React.FC<{
         nextStartTimeRef.current = currentTime;
       }
 
+      activeAudioSourcesRef.current.add(sourceNode);
+      sourceNode.onended = () => {
+        activeAudioSourcesRef.current.delete(sourceNode);
+      };
+
       sourceNode.start(nextStartTimeRef.current);
       nextStartTimeRef.current += audioBuffer.duration;
 
@@ -120,7 +165,7 @@ export const AiAgentProvider: React.FC<{
       if (speakingTimeoutRef.current) {
         clearTimeout(speakingTimeoutRef.current);
       }
-      const durationMs = Math.max(500, (nextStartTimeRef.current - currentTime) * 1000);
+      const durationMs = Math.max(300, (nextStartTimeRef.current - currentTime) * 1000);
       speakingTimeoutRef.current = setTimeout(() => {
         setIsModelSpeaking(false);
       }, durationMs);
@@ -130,9 +175,21 @@ export const AiAgentProvider: React.FC<{
   }, []);
 
   const stopVoiceSession = useCallback(() => {
+    isLiveReadyRef.current = false;
+    activeModelTurnIdRef.current = null;
+    activeUserTurnIdRef.current = null;
+    stopAllQueuedAudio();
+
     if (wsRef.current) {
-      wsRef.current.close();
+      const ws = wsRef.current;
       wsRef.current = null;
+      if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+        ws.close();
+      }
+    }
+    if (micSourceRef.current) {
+      micSourceRef.current.disconnect();
+      micSourceRef.current = null;
     }
     if (scriptProcessorRef.current) {
       scriptProcessorRef.current.disconnect();
@@ -150,18 +207,17 @@ export const AiAgentProvider: React.FC<{
       micStreamRef.current.getTracks().forEach(track => track.stop());
       micStreamRef.current = null;
     }
-    if (speakingTimeoutRef.current) {
-      clearTimeout(speakingTimeoutRef.current);
-    }
     setIsVoiceConnected(false);
     setIsVoiceConnecting(false);
     setIsModelSpeaking(false);
     setIsUserSpeaking(false);
     setAudioVolumeLevel(0);
     setVoiceStatusText('Voice session stopped.');
-  }, []);
+  }, [stopAllQueuedAudio]);
 
   const startVoiceSession = useCallback(async () => {
+    if (isVoiceConnecting || isVoiceConnected) return;
+
     try {
       setIsVoiceConnecting(true);
       setVoiceError(null);
@@ -170,32 +226,36 @@ export const AiAgentProvider: React.FC<{
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       micStreamRef.current = stream;
 
+      // Audio contexts: 16kHz for input mic, 24kHz for model output
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      const inputCtx = new AudioCtx({ sampleRate: 16000 });
+      const outputCtx = new AudioCtx({ sampleRate: 24000 });
+      if (inputCtx.state === 'suspended') await inputCtx.resume();
+      if (outputCtx.state === 'suspended') await outputCtx.resume();
+
+      inputAudioCtxRef.current = inputCtx;
+      outputAudioCtxRef.current = outputCtx;
+      nextStartTimeRef.current = outputCtx.currentTime;
+
       setVoiceStatusText('Connecting to gemini-3.8-live WebSocket...');
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const wsUrl = `${protocol}//${window.location.host}/api/live`;
       const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
 
-      // Audio contexts: 16kHz for input mic, 24kHz for model output
-      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-      const inputCtx = new AudioCtx({ sampleRate: 16000 });
-      const outputCtx = new AudioCtx({ sampleRate: 24000 });
-      inputAudioCtxRef.current = inputCtx;
-      outputAudioCtxRef.current = outputCtx;
-      nextStartTimeRef.current = outputCtx.currentTime;
-
-      ws.onopen = () => {
-        setIsVoiceConnecting(false);
-        setIsVoiceConnected(true);
-        setVoiceStatusText('Voice session active. Zephyr will accompany you anywhere on the website.');
-
-        // Stream mic input
+      const startMicStreaming = () => {
+        if (!micStreamRef.current || !inputAudioCtxRef.current || scriptProcessorRef.current) return;
         const source = inputCtx.createMediaStreamSource(stream);
         const processor = inputCtx.createScriptProcessor(4096, 1, 1);
+        micSourceRef.current = source;
         scriptProcessorRef.current = processor;
 
         processor.onaudioprocess = (e) => {
-          if (isMutedRef.current || ws.readyState !== WebSocket.OPEN) {
+          if (
+            isMutedRef.current ||
+            !isLiveReadyRef.current ||
+            ws.readyState !== WebSocket.OPEN
+          ) {
             setAudioVolumeLevel(0);
             setIsUserSpeaking(false);
             return;
@@ -233,31 +293,56 @@ export const AiAgentProvider: React.FC<{
         processor.connect(inputCtx.destination);
       };
 
+      ws.onopen = () => {
+        setVoiceStatusText('Initializing Zephyr live voice session...');
+      };
+
       ws.onmessage = (event) => {
         try {
           const data = JSON.parse(event.data);
-          if (data.type === 'audio' && data.audio) {
+          if (data.type === 'ready') {
+            isLiveReadyRef.current = true;
+            setIsVoiceConnecting(false);
+            setIsVoiceConnected(true);
+            setVoiceStatusText('Voice session active. Zephyr will accompany you anywhere on the website.');
+            startMicStreaming();
+          } else if (data.type === 'audio' && data.audio) {
             playRawPcmChunk(data.audio);
           } else if (data.type === 'modelText' && data.text) {
+            activeUserTurnIdRef.current = null;
             setLiveTranscript(prev => {
+              const turnId = activeModelTurnIdRef.current;
               const last = prev[prev.length - 1];
-              if (last && last.sender === 'model' && Date.now() - last.timestamp < 4000) {
-                return [...prev.slice(0, -1), { ...last, text: last.text + ' ' + data.text }];
+              if (turnId && last && last.id === turnId && last.sender === 'model') {
+                return [...prev.slice(0, -1), { ...last, text: last.text + data.text, timestamp: Date.now() }];
               }
-              return [...prev, { id: 'm-' + Date.now(), sender: 'model', text: data.text, timestamp: Date.now() }];
+              const newId = 'm-live-' + Date.now();
+              activeModelTurnIdRef.current = newId;
+              return [...prev, { id: newId, sender: 'model', text: data.text, timestamp: Date.now() }];
             });
           } else if (data.type === 'userText' && data.text) {
-            setLiveTranscript(prev => [
-              ...prev,
-              { id: 'u-' + Date.now(), sender: 'user', text: data.text, timestamp: Date.now() }
-            ]);
+            activeModelTurnIdRef.current = null;
+            setLiveTranscript(prev => {
+              const turnId = activeUserTurnIdRef.current;
+              const last = prev[prev.length - 1];
+              if (turnId && last && last.id === turnId && last.sender === 'user') {
+                return [...prev.slice(0, -1), { ...last, text: last.text + data.text, timestamp: Date.now() }];
+              }
+              const newId = 'u-live-' + Date.now();
+              activeUserTurnIdRef.current = newId;
+              return [...prev, { id: newId, sender: 'user', text: data.text, timestamp: Date.now() }];
+            });
+          } else if (data.type === 'turnComplete') {
+            activeModelTurnIdRef.current = null;
+            activeUserTurnIdRef.current = null;
           } else if (data.type === 'interrupted') {
-            if (outputAudioCtxRef.current) {
-              nextStartTimeRef.current = outputAudioCtxRef.current.currentTime;
-            }
-            setIsModelSpeaking(false);
+            activeModelTurnIdRef.current = null;
+            stopAllQueuedAudio();
+          } else if (data.type === 'sessionClosed') {
+            stopVoiceSession();
           } else if (data.type === 'error') {
-            setVoiceError(data.message);
+            setVoiceError(data.message || 'Zephyr Live session encountered an error.');
+            stopVoiceSession();
           }
         } catch (err) {
           console.error('Error handling live message:', err);
@@ -271,17 +356,15 @@ export const AiAgentProvider: React.FC<{
       };
 
       ws.onclose = () => {
-        setIsVoiceConnected(false);
-        setIsVoiceConnecting(false);
-        setIsModelSpeaking(false);
-        setVoiceStatusText('Voice session closed.');
+        if (wsRef.current === ws) {
+          stopVoiceSession();
+        }
       };
 
     } catch (err: any) {
       console.error('Failed to start voice session:', err);
-      setIsVoiceConnecting(false);
-      setIsVoiceConnected(false);
-      
+      stopVoiceSession();
+
       let userMsg = err.message || 'Microphone access or network connection failed';
       if (err.name === 'NotAllowedError' || err.message?.includes('Permission denied') || err.message?.includes('permission denied')) {
         userMsg = 'Microphone permission was denied by your browser. Please tap the lock / media icon in your browser address bar to allow microphone access, or use the interactive text chat below.';
@@ -292,11 +375,13 @@ export const AiAgentProvider: React.FC<{
       setVoiceError(userMsg);
       setVoiceStatusText('Microphone permission needed.');
     }
-  }, [playRawPcmChunk, stopVoiceSession]);
+  }, [isVoiceConnected, isVoiceConnecting, playRawPcmChunk, stopAllQueuedAudio, stopVoiceSession]);
 
   const sendLiveTextMessage = useCallback((text: string) => {
     if (!text.trim()) return;
-    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN && isLiveReadyRef.current) {
+      activeModelTurnIdRef.current = null;
+      activeUserTurnIdRef.current = null;
       wsRef.current.send(JSON.stringify({ type: 'text', text }));
       setLiveTranscript(prev => [
         ...prev,
@@ -306,29 +391,37 @@ export const AiAgentProvider: React.FC<{
   }, []);
 
   const sendCompanionTextMessage = useCallback(async (text: string): Promise<string | null> => {
-    if (!text.trim()) return null;
+    const trimmed = text.trim();
+    if (!trimmed) return null;
 
-    // Add user question to transcript
+    // Add user question to transcript immediately
     setLiveTranscript(prev => [
       ...prev,
-      { id: 'u-' + Date.now(), sender: 'user', text, timestamp: Date.now() }
+      { id: 'u-' + Date.now(), sender: 'user', text: trimmed, timestamp: Date.now() }
     ]);
 
-    // If live voice WebSocket is active, we can send it directly
-    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ type: 'text', text }));
+    // If live voice WebSocket is ready and active, route directly into the Live session
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN && isLiveReadyRef.current) {
+      activeModelTurnIdRef.current = null;
+      activeUserTurnIdRef.current = null;
+      wsRef.current.send(JSON.stringify({ type: 'text', text: trimmed }));
       return null;
     }
 
     // Otherwise use companion chat API endpoint
     try {
       setIsModelSpeaking(true);
+      const historySnapshot = liveTranscriptRef.current
+        .slice(-8)
+        .filter(t => !t.text.startsWith('Error:'))
+        .map(t => ({ sender: t.sender, text: t.text }));
+
       const res = await fetch('/api/gemini/companion-chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          message: text,
-          history: liveTranscript.slice(-6).map(t => ({ sender: t.sender, text: t.text })),
+          message: trimmed,
+          history: historySnapshot,
           activeTab: currentTabRef.current,
         }),
       });
@@ -337,7 +430,7 @@ export const AiAgentProvider: React.FC<{
       setIsModelSpeaking(false);
 
       if (!res.ok) {
-        throw new Error(data.error || 'Failed to fetch response');
+        throw new Error(data.error || 'Failed to fetch response from Zephyr');
       }
 
       const answer = data.text;
@@ -355,7 +448,7 @@ export const AiAgentProvider: React.FC<{
       ]);
       return null;
     }
-  }, [liveTranscript]);
+  }, []);
 
   // Clean up on unmount of App
   useEffect(() => {

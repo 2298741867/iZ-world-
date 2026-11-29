@@ -291,7 +291,7 @@ export const AiIntelligenceSuiteTab: React.FC<AiIntelligenceSuiteTabProps> = ({
                 <span>Multimodal Gemini Suite</span>
               </span>
               <span className="px-2.5 py-0.5 rounded-full text-xs font-mono bg-blue-500/15 text-blue-300 border border-blue-500/30">
-                gemini-3.5-flash • gemini-3.8-live • gemini-3.5-transcribe
+                gemini-4-hydrogen • gemini-3.8-live • gemini-3.5-transcribe
               </span>
             </div>
 
@@ -359,7 +359,7 @@ export const AiIntelligenceSuiteTab: React.FC<AiIntelligenceSuiteTabProps> = ({
             </span>
           </div>
           <div className="font-bold text-xs sm:text-sm">Google Search Data</div>
-          <div className="text-[11px] text-slate-500 mt-0.5 font-mono">gemini-3.5-flash</div>
+          <div className="text-[11px] text-slate-500 mt-0.5 font-mono">gemini-4-hydrogen</div>
         </button>
 
         <button
@@ -377,7 +377,7 @@ export const AiIntelligenceSuiteTab: React.FC<AiIntelligenceSuiteTabProps> = ({
             </span>
           </div>
           <div className="font-bold text-xs sm:text-sm">Google Maps Data</div>
-          <div className="text-[11px] text-slate-500 mt-0.5 font-mono">gemini-3.5-flash</div>
+          <div className="text-[11px] text-slate-500 mt-0.5 font-mono">gemini-4-hydrogen</div>
         </button>
 
         <button
@@ -697,7 +697,7 @@ export const AiIntelligenceSuiteTab: React.FC<AiIntelligenceSuiteTabProps> = ({
           <div>
             <h3 className="font-cinzel text-lg font-bold text-white flex items-center gap-2">
               <Search className="w-5 h-5 text-blue-400" />
-              <span>Real-Time Google Search Grounding with gemini-3.5-flash</span>
+              <span>Real-Time Google Search Grounding with gemini-4-hydrogen</span>
             </h3>
             <p className="text-xs text-slate-400 mt-1">
               Query recent web developments, academic preprints, and real-time blockchain telemetry with grounded web citations.
@@ -825,7 +825,7 @@ export const AiIntelligenceSuiteTab: React.FC<AiIntelligenceSuiteTabProps> = ({
           <div>
             <h3 className="font-cinzel text-lg font-bold text-white flex items-center gap-2">
               <MapPin className="w-5 h-5 text-amber-400" />
-              <span>Google Maps Grounding with gemini-3.5-flash</span>
+              <span>Google Maps Grounding with gemini-4-hydrogen</span>
             </h3>
             <p className="text-xs text-slate-400 mt-1">
               Geographic grounding querying real places, university research labs, confidential computing centers, and developer venues worldwide.

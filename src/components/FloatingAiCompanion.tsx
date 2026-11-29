@@ -317,6 +317,16 @@ export const FloatingAiCompanion: React.FC<FloatingAiCompanionProps> = ({
                 </div>
               ))
             )}
+            {isSending && !isVoiceConnected && (
+              <div className="p-2.5 rounded-xl max-w-[88%] mr-auto bg-slate-900/90 border border-slate-800 text-slate-400 text-xs flex items-center gap-2">
+                <span className="inline-flex gap-1">
+                  <span className="w-1.5 h-1.5 rounded-full bg-purple-400 animate-bounce" />
+                  <span className="w-1.5 h-1.5 rounded-full bg-purple-400 animate-bounce [animation-delay:120ms]" />
+                  <span className="w-1.5 h-1.5 rounded-full bg-purple-400 animate-bounce [animation-delay:240ms]" />
+                </span>
+                <span>Zephyr is thinking...</span>
+              </div>
+            )}
             <div ref={transcriptEndRef} />
           </div>
 
