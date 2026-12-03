@@ -30,16 +30,26 @@ export const SpotifyStreamRewardsTab: React.FC<SpotifyStreamRewardsTabProps> = (
   onAddEvent,
   onNavigateToApps
 }) => {
-  // Active playing playlist
-  const [selectedPlaylist, setSelectedPlaylist] = useState<SpotifyPlaylist>(playlists[0] || null);
+  // Active playing playlist (kept live-synced by ID as playlists update)
+  const [selectedPlaylistId, setSelectedPlaylistId] = useState<string>(playlists[0]?.id || '');
+  const selectedPlaylist = playlists.find(p => p.id === selectedPlaylistId) || playlists[0] || null;
+  const setSelectedPlaylist = (playlist: SpotifyPlaylist | null) => {
+    setSelectedPlaylistId(playlist?.id || '');
+  };
   
   // Active listener wallet
   const [listenerWallet, setListenerWallet] = useState<string>(
     profiles[1]?.wallet || '0x442710673624fB99e31d99901452140A8E5E7aD1'
   );
 
-  // User Profile Dossier Modal
-  const [inspectedProfile, setInspectedProfile] = useState<ParticipantProfile | null>(null);
+  // User Profile Dossier Modal (kept live-synced by wallet)
+  const [inspectedProfileWallet, setInspectedProfileWallet] = useState<string | null>(null);
+  const inspectedProfile = inspectedProfileWallet
+    ? profiles.find(p => p.wallet.toLowerCase() === inspectedProfileWallet.toLowerCase()) || null
+    : null;
+  const setInspectedProfile = (profile: ParticipantProfile | null) => {
+    setInspectedProfileWallet(profile?.wallet || null);
+  };
 
   // Stream Sessions Log Streak Filter & Search
   const [streakLogFilter, setStreakLogFilter] = useState<'all' | 'seven_day' | 'active'>('all');
@@ -162,6 +172,20 @@ export const SpotifyStreamRewardsTab: React.FC<SpotifyStreamRewardsTabProps> = (
       }
     }
   };
+
+  // Stop ambient Web Audio synth cleanly when unmounting tab
+  useEffect(() => {
+    return () => {
+      oscNodesRef.current.forEach(node => {
+        try { node.stop(); } catch { /* ignore */ }
+      });
+      oscNodesRef.current = [];
+      if (audioCtxRef.current) {
+        audioCtxRef.current.close().catch(() => {});
+        audioCtxRef.current = null;
+      }
+    };
+  }, []);
 
   // Helper to extract Spotify or YouTube Music Embed URL
   const parseMusicUrlToEmbed = (platform: MusicPlatform, urlOrId: string): string => {
@@ -397,25 +421,6 @@ export const SpotifyStreamRewardsTab: React.FC<SpotifyStreamRewardsTabProps> = (
       }
     });
 
-    // Factor in live recorded sessions
-    streamSessions.forEach(sess => {
-      const wallet = sess.curatorWallet;
-      const platform = sess.platform || 'spotify';
-      if (map.has(wallet)) {
-        const c = map.get(wallet)!;
-        c.totalStreams += 1;
-        c.totalMinutesListened += Math.round(sess.streamDurationSeconds / 60);
-        c.totalDistributedUtc += sess.totalTokensMinted;
-        c.curatorEarnedUtc += sess.curatorTokens;
-        c.listenersEarnedUtc += sess.listenerTokens;
-        if (platform === 'spotify') {
-          c.spotifyUtc += sess.totalTokensMinted;
-        } else {
-          c.youtubeUtc += sess.totalTokensMinted;
-        }
-      }
-    });
-
     map.forEach(c => {
       if (c.playlists.length > 0) {
         c.avgCuratorSplit = Math.round(
@@ -427,7 +432,7 @@ export const SpotifyStreamRewardsTab: React.FC<SpotifyStreamRewardsTabProps> = (
     });
 
     return Array.from(map.values()).sort((a, b) => b.totalDistributedUtc - a.totalDistributedUtc);
-  }, [playlists, streamSessions]);
+  }, [playlists]);
 
   // Filtered Playlists for catalog
   const genres = ['all', 'Lo-Fi', 'Synthwave', 'Ambient', 'Afro-Tech'];
@@ -442,10 +447,10 @@ export const SpotifyStreamRewardsTab: React.FC<SpotifyStreamRewardsTabProps> = (
     return p.genre.toLowerCase().includes(selectedGenre.toLowerCase());
   });
 
-  // Calculate high-level stats
-  const totalStreamsCount = playlists.reduce((s, p) => s + p.totalStreams, 0) + streamSessions.length;
+  // Calculate high-level stats directly from live playlists (which already accumulate recorded sessions)
+  const totalStreamsCount = playlists.reduce((s, p) => s + p.totalStreams, 0);
   const totalMinutesCount = playlists.reduce((s, p) => s + p.totalMinutesListened, 0);
-  const totalDistributedUtc = playlists.reduce((s, p) => s + p.totalUtcDistributed, 0) + streamSessions.reduce((s, ss) => s + ss.totalTokensMinted, 0);
+  const totalDistributedUtc = playlists.reduce((s, p) => s + p.totalUtcDistributed, 0);
   const totalSpotifyStreams = playlists.filter(p => (p.platform || 'spotify') === 'spotify').reduce((s, p) => s + p.totalStreams, 0);
   const totalYtStreams = playlists.filter(p => p.platform === 'youtube_music').reduce((s, p) => s + p.totalStreams, 0);
 

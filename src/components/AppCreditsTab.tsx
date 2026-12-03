@@ -11,7 +11,7 @@ interface AppCreditsTabProps {
   subscriptions: AppSubscription[];
   redemptions: AppCreditRedemption[];
   profiles: ParticipantProfile[];
-  onPayForApp: (app: PaidApp, quantity: number, userWallet: string) => void;
+  onPayForApp: (app: PaidApp, quantity: number, userWallet: string) => { licenseKey: string; txHash: string };
   onAddEvent: (event: ContractEvent) => void;
 }
 
@@ -96,10 +96,11 @@ export const AppCreditsTab: React.FC<AppCreditsTabProps> = ({
 
     setIsProcessingPayment(true);
     setTimeout(() => {
-      onPayForApp(checkoutApp, checkoutQuantity, selectedWallet);
-
-      const generatedLicense = `UTC-${checkoutApp.id.slice(0, 4).toUpperCase()}-${Math.floor(1000 + Math.random() * 9000)}-${Math.floor(1000 + Math.random() * 9000)}`;
-      const generatedTx = '0x' + Array.from({length: 64}, () => Math.floor(Math.random()*16).toString(16)).join('');
+      const { licenseKey: generatedLicense, txHash: generatedTx } = onPayForApp(
+        checkoutApp,
+        checkoutQuantity,
+        selectedWallet
+      );
 
       onAddEvent({
         id: 'evt-' + Date.now(),

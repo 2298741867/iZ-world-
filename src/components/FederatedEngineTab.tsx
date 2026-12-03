@@ -87,6 +87,7 @@ export const FederatedEngineTab: React.FC<FederatedEngineProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (activeRound.finalized) return;
     setIsSubmitting(true);
 
     setTimeout(() => {
@@ -484,10 +485,15 @@ export const FederatedEngineTab: React.FC<FederatedEngineProps> = ({
               {/* Submit Button */}
               <button
                 type="submit"
-                disabled={isSubmitting}
-                className="w-full py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-bold text-xs sm:text-sm shadow-lg shadow-amber-500/10 transition-all flex items-center justify-center gap-2 disabled:opacity-50"
+                disabled={isSubmitting || activeRound.finalized}
+                className="w-full py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-bold text-xs sm:text-sm shadow-lg shadow-amber-500/10 transition-all flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                {isSubmitting ? (
+                {activeRound.finalized ? (
+                  <>
+                    <Check className="w-4 h-4" />
+                    <span>Round #{activeRound.roundId} Finalized — Submissions Closed</span>
+                  </>
+                ) : isSubmitting ? (
                   <>
                     <RefreshCw className="w-4 h-4 animate-spin" />
                     <span>Verifying ZK Proof & Submitting...</span>
