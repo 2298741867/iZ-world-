@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ResponsiveContainer,
   ComposedChart,
@@ -11,14 +11,19 @@ import {
   CartesianGrid,
   Area,
 } from 'recharts';
-import { BarChart3, TrendingUp, ShieldAlert, Cpu, Sparkles, Filter } from 'lucide-react';
+import { BarChart3, Crosshair } from 'lucide-react';
 
 export interface ColabIterationPoint {
   iteration: string;
   roundName: string;
+  statusTag: 'Verified' | 'Live Run' | 'Live Preview' | 'Projected';
   mintedUtc: number;
   byzantineSlashedUtc: number;
   netDistributedUtc: number;
+  rewardPerNodeUtc: number;
+  rewardMultiplier: number;
+  cumulativeNetUtc: number;
+  deltaFromPrevPct: number | null;
   accuracyPct: number;
   honestNodes: number;
   slashedNodes: number;
@@ -28,6 +33,9 @@ export interface ColabIterationPoint {
 interface ColabSimulationChartProps {
   currentSimResult?: {
     totalMinted: number;
+    exactTotalMinted?: number;
+    exactRewardPerNode?: number;
+    rewardMultiplier?: number;
     totalSlashed: number;
     medianAccuracy: number;
     validNodes: number;
@@ -35,135 +43,286 @@ interface ColabSimulationChartProps {
   } | null;
   baseReward: number;
   nodeCount: number;
+  baseAccuracyPct?: number;
+  dpEpsilon?: number;
+  outlierRatePct?: number;
 }
+
+const formatPreciseUtc = (value: number, decimals: number = 4): string =>
+  value.toLocaleString('en-US', {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  });
+
+interface PreciseTooltipProps {
+  active?: boolean;
+  payload?: Array<{ payload?: ColabIterationPoint }>;
+  label?: string;
+}
+
+const PreciseUtcTooltip: React.FC<PreciseTooltipProps> = ({ active, payload, label }) => {
+  if (!active || !payload || payload.length === 0) {
+    return null;
+  }
+
+  const point = payload[0]?.payload;
+  if (!point) {
+    return null;
+  }
+
+  const statusBadgeClass =
+    point.statusTag === 'Live Run'
+      ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+      : point.statusTag === 'Live Preview'
+      ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+      : point.statusTag === 'Projected'
+      ? 'bg-purple-500/20 text-purple-300 border-purple-500/40'
+      : 'bg-sky-500/15 text-sky-300 border-sky-500/35';
+
+  return (
+    <div
+      role="tooltip"
+      className="bg-[#070b14]/95 border border-amber-500/35 rounded-xl p-3.5 shadow-2xl shadow-black/70 text-xs font-mono backdrop-blur-md min-w-[272px] space-y-2.5 tabular-nums pointer-events-none"
+    >
+      {/* Header */}
+      <div className="flex items-start justify-between gap-3 border-b border-slate-800 pb-2">
+        <div>
+          <div className="font-bold text-white font-cinzel text-sm leading-tight">
+            {label || point.iteration}
+          </div>
+          <div className="text-[11px] text-slate-400 mt-0.5">{point.roundName}</div>
+        </div>
+        <span
+          className={`px-1.5 py-0.5 rounded text-[10px] uppercase font-bold border shrink-0 ${statusBadgeClass}`}
+        >
+          {point.statusTag}
+        </span>
+      </div>
+
+      {/* Precise UTC Reward Breakdown */}
+      <div className="space-y-1.5">
+        <div className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold">
+          Precise UTC Reward Breakdown
+        </div>
+
+        <div className="flex justify-between items-center gap-4 text-emerald-400">
+          <span className="flex items-center gap-1.5">
+            <span className="w-2 h-2 rounded-full bg-emerald-400" />
+            <span>Minted Reward:</span>
+          </span>
+          <strong className="font-bold">+{formatPreciseUtc(point.mintedUtc, 4)} UTC</strong>
+        </div>
+
+        <div className="flex justify-between items-center gap-4 text-amber-300">
+          <span className="flex items-center gap-1.5">
+            <span className="w-2 h-2 rounded-full bg-amber-400" />
+            <span>Per Honest Node:</span>
+          </span>
+          <strong className="font-bold">{formatPreciseUtc(point.rewardPerNodeUtc, 4)} UTC</strong>
+        </div>
+
+        <div className="flex justify-between items-center gap-4 text-rose-400">
+          <span className="flex items-center gap-1.5">
+            <span className="w-2 h-2 rounded-full bg-rose-400" />
+            <span>Byzantine Slashed:</span>
+          </span>
+          <strong className="font-bold">
+            {point.byzantineSlashedUtc > 0
+              ? `-${formatPreciseUtc(point.byzantineSlashedUtc, 4)} UTC`
+              : '0.0000 UTC'}
+          </strong>
+        </div>
+
+        <div className="flex justify-between items-center gap-4 text-cyan-300 border-t border-slate-800/90 pt-1.5">
+          <span className="flex items-center gap-1.5 font-semibold">
+            <span className="w-2 h-2 rounded-full bg-cyan-400" />
+            <span>Net Distributed:</span>
+          </span>
+          <div className="flex items-center gap-1.5">
+            <strong className="font-bold">{formatPreciseUtc(point.netDistributedUtc, 4)} UTC</strong>
+            {point.deltaFromPrevPct !== null && (
+              <span
+                className={`text-[10px] px-1 py-0.2 rounded ${
+                  point.deltaFromPrevPct >= 0
+                    ? 'bg-emerald-500/15 text-emerald-300'
+                    : 'bg-rose-500/15 text-rose-300'
+                }`}
+              >
+                {point.deltaFromPrevPct >= 0 ? '+' : ''}
+                {point.deltaFromPrevPct.toFixed(1)}%
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="flex justify-between items-center gap-4 text-slate-300 text-[11px] bg-slate-900/80 border border-slate-800/80 rounded-lg px-2 py-1">
+          <span className="text-slate-400">Cumulative Pool:</span>
+          <strong className="text-white">{formatPreciseUtc(point.cumulativeNetUtc, 2)} UTC</strong>
+        </div>
+      </div>
+
+      {/* Round Telemetry Footer */}
+      <div className="grid grid-cols-3 gap-1.5 pt-1.5 border-t border-slate-800 text-[10px]">
+        <div className="bg-slate-950/90 rounded-lg px-2 py-1 border border-slate-800/70">
+          <span className="text-slate-500 block">Accuracy</span>
+          <strong className="text-purple-300">{point.accuracyPct.toFixed(2)}%</strong>
+        </div>
+        <div className="bg-slate-950/90 rounded-lg px-2 py-1 border border-slate-800/70">
+          <span className="text-slate-500 block">Multiplier</span>
+          <strong className="text-amber-300">{point.rewardMultiplier.toFixed(3)}x</strong>
+        </div>
+        <div className="bg-slate-950/90 rounded-lg px-2 py-1 border border-slate-800/70">
+          <span className="text-slate-500 block">Nodes (H/S)</span>
+          <strong className="text-slate-200">
+            {point.honestNodes} / {point.slashedNodes}
+          </strong>
+        </div>
+      </div>
+    </div>
+  );
+};
 
 export const ColabSimulationChart: React.FC<ColabSimulationChartProps> = ({
   currentSimResult,
   baseReward,
   nodeCount,
+  baseAccuracyPct = 95.2,
+  dpEpsilon = 1.2,
+  outlierRatePct = 5.5,
 }) => {
   const [metricFilter, setMetricFilter] = useState<'all' | 'minted' | 'slashed'>('all');
   const [showAccuracyLine, setShowAccuracyLine] = useState<boolean>(true);
 
-  // If a user has executed a live simulation, compute the dynamic round values
-  const activeMinted = currentSimResult ? currentSimResult.totalMinted : Math.round(nodeCount * baseReward * 1.14);
-  const activeSlashed = currentSimResult ? currentSimResult.totalSlashed : 0;
-  const activeAcc = currentSimResult ? currentSimResult.medianAccuracy : 95.5;
-  const activeHonest = currentSimResult ? currentSimResult.validNodes : nodeCount;
-  const activeSlashedNodes = currentSimResult ? currentSimResult.slashedNodes : 0;
+  // Compute live dynamic reward formula matching Colab Cell #3
+  const previewMultiplier = Number(
+    (
+      (baseAccuracyPct / 100) * 0.35 +
+      0.22 +
+      0.18 +
+      Math.min(0.2, (1.5 / Math.max(0.1, dpEpsilon)) * 0.1) +
+      0.1
+    ).toFixed(4)
+  );
+  const previewSlashedNodes = Math.round((outlierRatePct / 100) * nodeCount);
+  const previewHonestNodes = Math.max(1, nodeCount - previewSlashedNodes);
+  const previewRewardPerNode = Number((baseReward * previewMultiplier).toFixed(4));
+  const previewMinted = Number((previewHonestNodes * previewRewardPerNode).toFixed(4));
+  const previewSlashed = previewSlashedNodes * 1000;
+
+  // If a user has executed a live simulation, use the exact kernel result
+  const activeMinted = currentSimResult
+    ? currentSimResult.exactTotalMinted ?? currentSimResult.totalMinted
+    : previewMinted;
+  const activeSlashed = currentSimResult ? currentSimResult.totalSlashed : previewSlashed;
+  const activeAcc = currentSimResult ? currentSimResult.medianAccuracy : baseAccuracyPct;
+  const activeHonest = currentSimResult ? currentSimResult.validNodes : previewHonestNodes;
+  const activeSlashedNodes = currentSimResult ? currentSimResult.slashedNodes : previewSlashedNodes;
+  const activeMultiplier = currentSimResult?.rewardMultiplier ?? previewMultiplier;
+  const activeRewardPerNode =
+    currentSimResult?.exactRewardPerNode ??
+    Number((activeMinted / Math.max(1, activeHonest)).toFixed(4));
 
   // Real-time iteration dataset across Colab simulation rounds
-  const iterationData: ColabIterationPoint[] = [
-    {
-      iteration: 'Iter #1 (R1)',
-      roundName: 'Baseline Calibration',
-      mintedUtc: 2450,
-      byzantineSlashedUtc: 0,
-      netDistributedUtc: 2450,
-      accuracyPct: 89.2,
-      honestNodes: 14,
-      slashedNodes: 0,
-      lossDeltaBps: 920,
-    },
-    {
-      iteration: 'Iter #2 (R2)',
-      roundName: 'ZK-Attested Convergence',
-      mintedUtc: 3420,
-      byzantineSlashedUtc: 0,
-      netDistributedUtc: 3420,
-      accuracyPct: 92.4,
-      honestNodes: 19,
-      slashedNodes: 0,
-      lossDeltaBps: 1180,
-    },
-    {
-      iteration: 'Iter #3 (R3)',
-      roundName: 'Byzantine Attack Shockwave',
-      mintedUtc: 4190,
-      byzantineSlashedUtc: 1000,
-      netDistributedUtc: 3190,
-      accuracyPct: 94.8,
-      honestNodes: 22,
-      slashedNodes: 1,
-      lossDeltaBps: 1390,
-    },
-    {
-      iteration: 'Iter #4 (Live)',
-      roundName: 'Colab Active Kernel Run',
-      mintedUtc: activeMinted,
-      byzantineSlashedUtc: activeSlashed,
-      netDistributedUtc: Math.max(0, activeMinted - activeSlashed),
-      accuracyPct: Number(activeAcc.toFixed(1)),
-      honestNodes: activeHonest,
-      slashedNodes: activeSlashedNodes,
-      lossDeltaBps: 1480,
-    },
-    {
-      iteration: 'Iter #5 (Proj)',
-      roundName: 'Global Multi-Cloud Scale',
-      mintedUtc: Math.round(activeMinted * 1.25),
-      byzantineSlashedUtc: Math.round(activeSlashed * 0.5),
-      netDistributedUtc: Math.round(activeMinted * 1.25 - activeSlashed * 0.5),
-      accuracyPct: 96.8,
-      honestNodes: Math.round(nodeCount * 1.3),
-      slashedNodes: Math.round(activeSlashedNodes * 0.5),
-      lossDeltaBps: 1620,
-    },
-  ];
+  const iterationData: ColabIterationPoint[] = useMemo(() => {
+    const rawPoints = [
+      {
+        iteration: 'Iter #1 (R1)',
+        roundName: 'Baseline Calibration',
+        statusTag: 'Verified' as const,
+        mintedUtc: 2450.0,
+        byzantineSlashedUtc: 0.0,
+        netDistributedUtc: 2450.0,
+        rewardPerNodeUtc: Number((2450 / 14).toFixed(4)),
+        rewardMultiplier: 1.042,
+        accuracyPct: 89.2,
+        honestNodes: 14,
+        slashedNodes: 0,
+        lossDeltaBps: 920,
+      },
+      {
+        iteration: 'Iter #2 (R2)',
+        roundName: 'ZK-Attested Convergence',
+        statusTag: 'Verified' as const,
+        mintedUtc: 3420.0,
+        byzantineSlashedUtc: 0.0,
+        netDistributedUtc: 3420.0,
+        rewardPerNodeUtc: Number((3420 / 19).toFixed(4)),
+        rewardMultiplier: 1.098,
+        accuracyPct: 92.4,
+        honestNodes: 19,
+        slashedNodes: 0,
+        lossDeltaBps: 1180,
+      },
+      {
+        iteration: 'Iter #3 (R3)',
+        roundName: 'Byzantine Attack Shockwave',
+        statusTag: 'Verified' as const,
+        mintedUtc: 4190.0,
+        byzantineSlashedUtc: 1000.0,
+        netDistributedUtc: 3190.0,
+        rewardPerNodeUtc: Number((4190 / 22).toFixed(4)),
+        rewardMultiplier: 1.132,
+        accuracyPct: 94.8,
+        honestNodes: 22,
+        slashedNodes: 1,
+        lossDeltaBps: 1390,
+      },
+      {
+        iteration: 'Iter #4 (Live)',
+        roundName: 'Colab Active Kernel Run',
+        statusTag: currentSimResult ? ('Live Run' as const) : ('Live Preview' as const),
+        mintedUtc: activeMinted,
+        byzantineSlashedUtc: activeSlashed,
+        netDistributedUtc: Number(Math.max(0, activeMinted - activeSlashed).toFixed(4)),
+        rewardPerNodeUtc: activeRewardPerNode,
+        rewardMultiplier: activeMultiplier,
+        accuracyPct: Number(activeAcc.toFixed(2)),
+        honestNodes: activeHonest,
+        slashedNodes: activeSlashedNodes,
+        lossDeltaBps: 1480,
+      },
+      {
+        iteration: 'Iter #5 (Proj)',
+        roundName: 'Global Multi-Cloud Scale',
+        statusTag: 'Projected' as const,
+        mintedUtc: Number((activeMinted * 1.25).toFixed(4)),
+        byzantineSlashedUtc: Number((activeSlashed * 0.5).toFixed(4)),
+        netDistributedUtc: Number(Math.max(0, activeMinted * 1.25 - activeSlashed * 0.5).toFixed(4)),
+        rewardPerNodeUtc: Number(((activeMinted * 1.25) / Math.max(1, Math.round(nodeCount * 1.3))).toFixed(4)),
+        rewardMultiplier: Number((activeMultiplier * 1.045).toFixed(4)),
+        accuracyPct: 96.8,
+        honestNodes: Math.round(nodeCount * 1.3),
+        slashedNodes: Math.round(activeSlashedNodes * 0.5),
+        lossDeltaBps: 1620,
+      },
+    ];
 
-  // Custom Glassmorphic Tooltip for Recharts
-  const CustomRechartsTooltip = ({ active, payload, label }: any) => {
-    if (active && payload && payload.length) {
-      const point = iterationData.find((p) => p.iteration === label);
-      return (
-        <div className="bg-[#090d16]/95 border border-slate-700/80 rounded-xl p-3.5 shadow-2xl text-xs font-mono backdrop-blur-md min-w-[220px] space-y-2">
-          <div className="flex items-center justify-between border-b border-slate-800 pb-1.5">
-            <span className="font-bold text-white font-cinzel text-sm">{label}</span>
-            <span className="px-1.5 py-0.5 rounded text-[10px] uppercase font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
-              {point?.roundName}
-            </span>
-          </div>
+    let runningCumulative = 0;
+    return rawPoints.map((pt, idx) => {
+      runningCumulative = Number((runningCumulative + pt.netDistributedUtc).toFixed(4));
+      const prevNet = idx > 0 ? rawPoints[idx - 1].netDistributedUtc : null;
+      const deltaFromPrevPct =
+        prevNet !== null && prevNet > 0
+          ? Number((((pt.netDistributedUtc - prevNet) / prevNet) * 100).toFixed(2))
+          : null;
 
-          <div className="space-y-1.5 pt-1">
-            <div className="flex justify-between items-center text-emerald-400">
-              <span className="flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-emerald-400" />
-                <span>Minted UTC:</span>
-              </span>
-              <strong>{point?.mintedUtc.toLocaleString()} UTC</strong>
-            </div>
-
-            <div className="flex justify-between items-center text-rose-400">
-              <span className="flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-rose-400" />
-                <span>Byzantine Slashed:</span>
-              </span>
-              <strong>-{point?.byzantineSlashedUtc.toLocaleString()} UTC</strong>
-            </div>
-
-            <div className="flex justify-between items-center text-cyan-300 border-t border-slate-800 pt-1">
-              <span className="flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-cyan-400" />
-                <span>Net Distributed:</span>
-              </span>
-              <strong>{point?.netDistributedUtc.toLocaleString()} UTC</strong>
-            </div>
-
-            <div className="flex justify-between items-center text-purple-300">
-              <span>Model Accuracy:</span>
-              <strong>{point?.accuracyPct}%</strong>
-            </div>
-
-            <div className="flex justify-between items-center text-slate-400 text-[11px]">
-              <span>Honest / Slashed:</span>
-              <span>{point?.honestNodes} / {point?.slashedNodes}</span>
-            </div>
-          </div>
-        </div>
-      );
-    }
-    return null;
-  };
+      return {
+        ...pt,
+        cumulativeNetUtc: runningCumulative,
+        deltaFromPrevPct,
+      };
+    });
+  }, [
+    activeAcc,
+    activeHonest,
+    activeMinted,
+    activeMultiplier,
+    activeRewardPerNode,
+    activeSlashed,
+    activeSlashedNodes,
+    currentSimResult,
+    nodeCount,
+  ]);
 
   return (
     <div className="rounded-2xl bg-[#0b0f19] border border-slate-800 p-5 space-y-4 shadow-xl">
@@ -174,7 +333,7 @@ export const ColabSimulationChart: React.FC<ColabSimulationChartProps> = ({
             <BarChart3 className="w-4 h-4" />
           </div>
           <div>
-            <h4 className="font-cinzel text-sm sm:text-base font-bold text-white flex items-center gap-2">
+            <h4 className="font-cinzel text-sm sm:text-base font-bold text-white flex items-center gap-2 flex-wrap">
               <span>Real-Time Token Distribution vs. Round Iteration</span>
               {currentSimResult && (
                 <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 animate-pulse">
@@ -182,8 +341,12 @@ export const ColabSimulationChart: React.FC<ColabSimulationChartProps> = ({
                 </span>
               )}
             </h4>
-            <p className="text-[11px] text-slate-400">
-              Recharts plotting of simulated minting yields, Byzantine slashing shocks, and net circulating token growth.
+            <p className="text-[11px] text-slate-400 flex items-center gap-1.5 flex-wrap">
+              <span>Recharts plotting of simulated minting yields, Byzantine slashing shocks, and net circulating token growth.</span>
+              <span className="inline-flex items-center gap-1 text-amber-300/90 font-mono text-[10px]">
+                <Crosshair className="w-3 h-3" />
+                <span>Hover points for exact UTC rewards</span>
+              </span>
             </p>
           </div>
         </div>
@@ -287,7 +450,16 @@ export const ColabSimulationChart: React.FC<ColabSimulationChartProps> = ({
               />
             )}
 
-            <Tooltip content={<CustomRechartsTooltip />} />
+            <Tooltip
+              content={<PreciseUtcTooltip />}
+              cursor={{
+                fill: 'rgba(245, 158, 11, 0.08)',
+                stroke: 'rgba(245, 158, 11, 0.35)',
+                strokeWidth: 1,
+                strokeDasharray: '4 4',
+              }}
+              wrapperStyle={{ zIndex: 50, outline: 'none' }}
+            />
 
             <Legend
               wrapperStyle={{ paddingTop: 14, fontSize: 11, fontFamily: 'monospace' }}
@@ -309,6 +481,7 @@ export const ColabSimulationChart: React.FC<ColabSimulationChartProps> = ({
                 stroke="#06b6d4"
                 strokeWidth={2}
                 fill="url(#colabNetArea)"
+                activeDot={{ r: 5, fill: '#06b6d4', stroke: '#cffafe', strokeWidth: 2 }}
                 name="netDistributedUtc"
               />
             )}
@@ -355,24 +528,29 @@ export const ColabSimulationChart: React.FC<ColabSimulationChartProps> = ({
       </div>
 
       {/* Mini metric ticker below chart */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1 text-xs font-mono">
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1 text-xs font-mono tabular-nums">
         <div className="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800">
           <span className="text-slate-500 text-[10px] block">Live Iteration Yield</span>
-          <span className="font-bold text-emerald-400 text-sm">{activeMinted.toLocaleString()} UTC</span>
+          <span className="font-bold text-emerald-400 text-sm">{formatPreciseUtc(activeMinted, 2)} UTC</span>
         </div>
         <div className="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800">
           <span className="text-slate-500 text-[10px] block">Current Slash Shock</span>
-          <span className="font-bold text-rose-400 text-sm">-{activeSlashed.toLocaleString()} UTC</span>
+          <span className="font-bold text-rose-400 text-sm">
+            {activeSlashed > 0 ? `-${formatPreciseUtc(activeSlashed, 2)} UTC` : '0.00 UTC'}
+          </span>
         </div>
         <div className="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800">
           <span className="text-slate-500 text-[10px] block">Effective Accuracy</span>
-          <span className="font-bold text-purple-300 text-sm">{activeAcc.toFixed(1)}%</span>
+          <span className="font-bold text-purple-300 text-sm">{activeAcc.toFixed(2)}%</span>
         </div>
         <div className="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800">
           <span className="text-slate-500 text-[10px] block">Net Circulating Yield</span>
-          <span className="font-bold text-cyan-300 text-sm">{Math.max(0, activeMinted - activeSlashed).toLocaleString()} UTC</span>
+          <span className="font-bold text-cyan-300 text-sm">
+            {formatPreciseUtc(Math.max(0, activeMinted - activeSlashed), 2)} UTC
+          </span>
         </div>
       </div>
     </div>
   );
 };
+

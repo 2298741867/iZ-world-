@@ -34,6 +34,9 @@ export const ColabSimulationSuite: React.FC<ColabSimulationSuiteProps> = ({
   const [isSimulating, setIsSimulating] = useState(false);
   const [simulationResults, setSimulationResults] = useState<{
     totalMinted: number;
+    exactTotalMinted: number;
+    exactRewardPerNode: number;
+    rewardMultiplier: number;
     totalSlashed: number;
     medianAccuracy: number;
     validNodes: number;
@@ -69,8 +72,10 @@ export const ColabSimulationSuite: React.FC<ColabSimulationSuiteProps> = ({
       const volScore = 0.18;
       const dpScore = Math.min(0.2, (1.5 / Math.max(0.1, dpEpsilon)) * 0.10);
       const mult = accScore + lossScore + volScore + dpScore + 0.10;
-      const rewardPerNode = Math.round(baseRewardUtc * mult);
+      const exactRewardPerNode = Number((baseRewardUtc * mult).toFixed(4));
+      const rewardPerNode = Math.round(exactRewardPerNode);
 
+      const exactTotalMinted = Number((validCount * exactRewardPerNode).toFixed(4));
       const totalMinted = validCount * rewardPerNode;
       const totalSlashed = estimatedSlashedCount * 1000;
       const merkleRoot = '0x' + Array.from({ length: 64 }, () => Math.floor(Math.random() * 16).toString(16)).join('');
@@ -78,6 +83,9 @@ export const ColabSimulationSuite: React.FC<ColabSimulationSuiteProps> = ({
 
       setSimulationResults({
         totalMinted,
+        exactTotalMinted,
+        exactRewardPerNode,
+        rewardMultiplier: Number(mult.toFixed(4)),
         totalSlashed,
         medianAccuracy: baseAccuracyPct,
         validNodes: validCount,
@@ -201,6 +209,9 @@ export const ColabSimulationSuite: React.FC<ColabSimulationSuiteProps> = ({
         currentSimResult={simulationResults}
         baseReward={baseRewardUtc}
         nodeCount={nodeCount}
+        baseAccuracyPct={baseAccuracyPct}
+        dpEpsilon={dpEpsilon}
+        outlierRatePct={outlierRatePct}
       />
 
       {/* Main Grid: Parameters & Live Simulation on Left, Code Cells on Right */}
