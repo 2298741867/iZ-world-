@@ -1,15 +1,16 @@
 {
-  "name": "react-example",
+  "name": "iz-world-covenant-portal",
   "private": true,
   "version": "0.0.0",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
     "build": "vite build",
-    "start": "node server.ts",
+    "start": "tsx server.ts",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "journeys": "node journeys/run-journeys.mjs"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",
