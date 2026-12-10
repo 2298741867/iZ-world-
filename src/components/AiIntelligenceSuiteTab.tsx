@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { 
   Sparkles, Mic, MicOff, Search, MapPin, Volume2, 
   RefreshCw, Check, Copy, ExternalLink, Play, Square, MessageSquare, 
@@ -64,20 +64,83 @@ export const AiIntelligenceSuiteTab: React.FC<AiIntelligenceSuiteTabProps> = ({
   const [copiedTranscribe, setCopiedTranscribe] = useState(false);
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const micStreamRef = useRef<MediaStream | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
-  const recordTimerRef = useRef<any>(null);
+  const recordTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const recordedAudioUrlRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    recordedAudioUrlRef.current = recordedAudioUrl;
+  }, [recordedAudioUrl]);
+
+  // Clean up mic stream, timers, and object URLs on unmount
+  useEffect(() => {
+    return () => {
+      if (recordTimerRef.current) {
+        clearInterval(recordTimerRef.current);
+      }
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        try {
+          mediaRecorderRef.current.stop();
+        } catch {
+          // ignore
+        }
+      }
+      if (micStreamRef.current) {
+        micStreamRef.current.getTracks().forEach(track => track.stop());
+      }
+      if (recordedAudioUrlRef.current) {
+        URL.revokeObjectURL(recordedAudioUrlRef.current);
+      }
+    };
+  }, []);
+
+  const parseJsonSafe = async (response: Response) => {
+    const raw = await response.text();
+    try {
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return { error: raw || `Request failed with status ${response.status}` };
+    }
+  };
+
+  const getSupportedAudioMimeType = (): string => {
+    if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
+      return 'audio/webm';
+    }
+    const candidates = [
+      'audio/webm;codecs=opus',
+      'audio/webm',
+      'audio/mp4',
+      'audio/ogg;codecs=opus',
+    ];
+    for (const mime of candidates) {
+      if (MediaRecorder.isTypeSupported(mime)) {
+        return mime;
+      }
+    }
+    return '';
+  };
 
   const startAudioRecording = async () => {
     try {
       setTranscribeError(null);
       setTranscribedText('');
       setRecordedAudioBlob(null);
+      if (recordedAudioUrlRef.current) {
+        URL.revokeObjectURL(recordedAudioUrlRef.current);
+      }
       setRecordedAudioUrl(null);
       audioChunksRef.current = [];
       setRecordDuration(0);
 
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mediaRecorder = new MediaRecorder(stream, { mimeType: 'audio/webm' });
+      micStreamRef.current = stream;
+
+      const supportedMime = getSupportedAudioMimeType();
+      const mediaRecorder = supportedMime
+        ? new MediaRecorder(stream, { mimeType: supportedMime })
+        : new MediaRecorder(stream);
       mediaRecorderRef.current = mediaRecorder;
 
       mediaRecorder.ondataavailable = (e) => {
@@ -87,15 +150,18 @@ export const AiIntelligenceSuiteTab: React.FC<AiIntelligenceSuiteTabProps> = ({
       };
 
       mediaRecorder.onstop = () => {
-        const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
+        const finalMime = mediaRecorder.mimeType || supportedMime || 'audio/webm';
+        const audioBlob = new Blob(audioChunksRef.current, { type: finalMime });
         setRecordedAudioBlob(audioBlob);
         setRecordedAudioUrl(URL.createObjectURL(audioBlob));
         stream.getTracks().forEach(track => track.stop());
+        micStreamRef.current = null;
       };
 
       mediaRecorder.start(250);
       setIsRecording(true);
 
+      if (recordTimerRef.current) clearInterval(recordTimerRef.current);
       recordTimerRef.current = setInterval(() => {
         setRecordDuration(prev => prev + 1);
       }, 1000);
@@ -108,7 +174,10 @@ export const AiIntelligenceSuiteTab: React.FC<AiIntelligenceSuiteTabProps> = ({
     if (mediaRecorderRef.current && isRecording) {
       mediaRecorderRef.current.stop();
       setIsRecording(false);
-      clearInterval(recordTimerRef.current);
+      if (recordTimerRef.current) {
+        clearInterval(recordTimerRef.current);
+        recordTimerRef.current = null;
+      }
     }
   };
 
@@ -119,33 +188,44 @@ export const AiIntelligenceSuiteTab: React.FC<AiIntelligenceSuiteTabProps> = ({
       setIsTranscribing(true);
       setTranscribeError(null);
 
-      // Convert Blob to base64
-      const reader = new FileReader();
-      reader.readAsDataURL(recordedAudioBlob);
-      reader.onloadend = async () => {
-        const base64Data = (reader.result as string).split(',')[1];
+      // Convert Blob to base64 cleanly inside try/catch so errors are never unhandled
+      const base64Data = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onloadend = () => {
+          const result = typeof reader.result === 'string' ? reader.result : '';
+          const encoded = result.split(',')[1];
+          if (!encoded) {
+            reject(new Error('Failed to encode recorded audio.'));
+            return;
+          }
+          resolve(encoded);
+        };
+        reader.onerror = () => reject(new Error('Failed to read recorded audio.'));
+        reader.readAsDataURL(recordedAudioBlob);
+      });
 
-        const response = await fetch('/api/gemini/transcribe', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            base64Audio: base64Data,
-            mimeType: recordedAudioBlob.type || 'audio/webm'
-          }),
-        });
+      const cleanMimeType = (recordedAudioBlob.type || 'audio/webm').split(';')[0];
 
-        const data = await response.json();
-        setIsTranscribing(false);
+      const response = await fetch('/api/gemini/transcribe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          base64Audio: base64Data,
+          mimeType: cleanMimeType,
+        }),
+      });
 
-        if (!response.ok) {
-          throw new Error(data.error || 'Transcription failed');
-        }
+      const data = await parseJsonSafe(response);
 
-        setTranscribedText(data.text);
-      };
+      if (!response.ok) {
+        throw new Error(data.error || 'Transcription failed');
+      }
+
+      setTranscribedText(data.text || '');
     } catch (err: any) {
-      setIsTranscribing(false);
       setTranscribeError(err.message || 'Error executing transcription');
+    } finally {
+      setIsTranscribing(false);
     }
   };
 
@@ -157,7 +237,7 @@ export const AiIntelligenceSuiteTab: React.FC<AiIntelligenceSuiteTabProps> = ({
   };
 
   // ==========================================================================
-  // 3. GOOGLE SEARCH GROUNDING STATE (gemini-3.5-flash with googleSearch tool)
+  // 3. GOOGLE SEARCH GROUNDING STATE (gemini-4-hydrogen with googleSearch tool)
   // ==========================================================================
   const [searchPrompt, setSearchPrompt] = useState('What are the latest breakthroughs in zero-knowledge federated learning and differential privacy?');
   const [isSearching, setIsSearching] = useState(false);
@@ -184,8 +264,7 @@ export const AiIntelligenceSuiteTab: React.FC<AiIntelligenceSuiteTabProps> = ({
         body: JSON.stringify({ prompt: searchPrompt }),
       });
 
-      const data = await response.json();
-      setIsSearching(false);
+      const data = await parseJsonSafe(response);
 
       if (!response.ok) {
         throw new Error(data.error || 'Google Search Grounding failed');
@@ -193,13 +272,14 @@ export const AiIntelligenceSuiteTab: React.FC<AiIntelligenceSuiteTabProps> = ({
 
       setSearchResults(data);
     } catch (err: any) {
-      setIsSearching(false);
       setSearchError(err.message || 'Error running search grounding');
+    } finally {
+      setIsSearching(false);
     }
   };
 
   // ==========================================================================
-  // 4. GOOGLE MAPS GROUNDING STATE (gemini-3.5-flash with googleMaps tool)
+  // 4. GOOGLE MAPS GROUNDING STATE (gemini-4-hydrogen with googleMaps tool)
   // ==========================================================================
   const [mapsPrompt, setMapsPrompt] = useState('Find prominent artificial intelligence research laboratories, universities, and confidential computing centers in California');
   const [userCoords, setUserCoords] = useState<{ lat: number; lng: number } | null>(null);
@@ -265,8 +345,7 @@ export const AiIntelligenceSuiteTab: React.FC<AiIntelligenceSuiteTabProps> = ({
         body: JSON.stringify(payload),
       });
 
-      const data = await response.json();
-      setIsQueryingMaps(false);
+      const data = await parseJsonSafe(response);
 
       if (!response.ok) {
         throw new Error(data.error || 'Google Maps Grounding failed');
@@ -274,8 +353,9 @@ export const AiIntelligenceSuiteTab: React.FC<AiIntelligenceSuiteTabProps> = ({
 
       setMapsResults(data);
     } catch (err: any) {
-      setIsQueryingMaps(false);
       setMapsError(err.message || 'Error running maps grounding');
+    } finally {
+      setIsQueryingMaps(false);
     }
   };
 

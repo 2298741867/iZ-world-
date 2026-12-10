@@ -149,7 +149,8 @@ const ai = new GoogleGenAI({
   },
 });
 
-const liveAi = new GoogleGenAI({
+// v1beta client required for Live API (gemini-3.8-live) and Audio Transcription (gemini-3.5-transcribe) in @google/genai 3.x
+const v1betaAi = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
   apiVersion: 'v1beta',
   httpOptions: {
@@ -176,22 +177,200 @@ function recordTokenUsage(response: any) {
   if (typeof total === 'number' && total > 0) {
     serverTokenMetrics.consumedTokens += total;
   }
-  const usageRatio = serverTokenMetrics.consumedTokens / serverTokenMetrics.totalCapacity;
-  serverTokenMetrics.rateLimitStatus =
-    usageRatio >= 1 ? 'exhausted' : usageRatio >= 0.8 ? 'warning' : 'optimal';
+  const remainingRatio = Math.max(
+    0,
+    (serverTokenMetrics.totalCapacity - serverTokenMetrics.consumedTokens) / serverTokenMetrics.totalCapacity
+  );
+  if (remainingRatio < 0.1) {
+    serverTokenMetrics.rateLimitStatus = 'exhausted';
+  } else if (remainingRatio < 0.25) {
+    serverTokenMetrics.rateLimitStatus = 'warning';
+  } else {
+    serverTokenMetrics.rateLimitStatus = 'optimal';
+  }
   serverTokenMetrics.lastUpdated = Date.now();
 }
 
-function formatGeminiErrorMessage(error: any, fallback: string): string {
-  const raw = error?.message || fallback;
-  const status = error?.status || error?.code;
-  if (status === 400 || status === 403 || /API_KEY_INVALID|PERMISSION_DENIED|API key/i.test(raw)) {
-    return 'Gemini API key is missing or invalid. Please check your API key in the Settings > Secrets panel.';
+function unwrapGeminiError(error: any): { code?: number; grpcStatus?: string; message: string } {
+  let code: number | undefined =
+    typeof error?.status === 'number'
+      ? error.status
+      : typeof error?.code === 'number'
+      ? error.code
+      : typeof error?.error?.code === 'number'
+      ? error.error.code
+      : undefined;
+
+  let grpcStatus: string | undefined =
+    typeof error?.error?.status === 'string'
+      ? error.error.status
+      : typeof error?.status === 'string'
+      ? error.status
+      : undefined;
+
+  let message: string =
+    typeof error?.error?.message === 'string'
+      ? error.error.message
+      : typeof error?.message === 'string'
+      ? error.message
+      : String(error || '');
+
+  // Recursively unwrap stringified JSON payloads returned by @google/genai ApiError
+  for (let depth = 0; depth < 3; depth++) {
+    const trimmed = message.trim();
+    if (!trimmed.startsWith('{')) break;
+    try {
+      const parsed = JSON.parse(trimmed);
+      const inner = parsed?.error || parsed;
+      if (typeof inner?.code === 'number') code = inner.code;
+      if (typeof inner?.status === 'string' && inner.status) grpcStatus = inner.status;
+      if (typeof inner?.message === 'string' && inner.message) {
+        message = inner.message;
+        continue;
+      }
+      break;
+    } catch {
+      break;
+    }
   }
-  if (status === 429 || /RESOURCE_EXHAUSTED|quota/i.test(raw)) {
-    return 'Gemini API rate or quota limit reached. Please try again shortly or check your API key in Settings > Secrets.';
+
+  return { code, grpcStatus, message: message.trim() };
+}
+
+function isTransientGeminiError(error: any): boolean {
+  const { code, grpcStatus, message } = unwrapGeminiError(error);
+  if (code === 503 || code === 429 || code === 500 || code === 502 || code === 504) {
+    return true;
   }
-  return raw;
+  if (grpcStatus && /^(UNAVAILABLE|INTERNAL|DEADLINE_EXCEEDED|RESOURCE_EXHAUSTED)$/i.test(grpcStatus)) {
+    return true;
+  }
+  return /high demand|overloaded|temporarily unavailable|try again later|UNAVAILABLE|RESOURCE_EXHAUSTED|ECONNRESET|ETIMEDOUT|fetch failed|socket hang up/i.test(
+    message
+  );
+}
+
+function isAuthOrKeyError(error: any): boolean {
+  const { code, grpcStatus, message } = unwrapGeminiError(error);
+  if (code === 401 || code === 403) return true;
+  if (grpcStatus && /^(PERMISSION_DENIED|UNAUTHENTICATED)$/i.test(grpcStatus)) return true;
+  return /API_KEY_INVALID|API key not valid|PERMISSION_DENIED|invalid api key|missing api key/i.test(message);
+}
+
+function formatGeminiError(error: any, fallback: string): { statusCode: number; message: string } {
+  const { code, grpcStatus, message } = unwrapGeminiError(error);
+
+  if (isAuthOrKeyError(error)) {
+    return {
+      statusCode: code === 403 ? 403 : 400,
+      message: 'Gemini API key is missing or invalid. Please check your API key in the Settings > Secrets panel.',
+    };
+  }
+
+  if (code === 429 || grpcStatus === 'RESOURCE_EXHAUSTED' || /RESOURCE_EXHAUSTED|quota/i.test(message)) {
+    serverTokenMetrics.rateLimitStatus = 'warning';
+    return {
+      statusCode: 429,
+      message: 'Gemini API rate or quota limit reached. Please wait a moment and try again, or check your API key in Settings > Secrets.',
+    };
+  }
+
+  if (code === 503 || grpcStatus === 'UNAVAILABLE' || /high demand|overloaded|UNAVAILABLE/i.test(message)) {
+    return {
+      statusCode: 503,
+      message: 'The Gemini model is experiencing a brief high-demand spike. Automatic retries and fallback were attempted — please try again in a few seconds.',
+    };
+  }
+
+  if (code === 404 || grpcStatus === 'NOT_FOUND') {
+    return {
+      statusCode: 404,
+      message: message || 'The requested Gemini model is currently unavailable.',
+    };
+  }
+
+  const statusCode = code && code >= 400 && code < 600 ? code : 500;
+  return {
+    statusCode,
+    message: message || fallback,
+  };
+}
+
+function sleep(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function buildConfigForModel(model: string, baseConfig?: Record<string, any>): Record<string, any> | undefined {
+  if (!baseConfig) return undefined;
+  const cloned: Record<string, any> = { ...baseConfig };
+  // gemini-3.1-flash-lite defaults to fast MINIMAL thinking; omit thinkingConfig on fallback for maximum speed
+  if (model === 'gemini-3.1-flash-lite' && cloned.thinkingConfig) {
+    delete cloned.thinkingConfig;
+  }
+  return Object.keys(cloned).length > 0 ? cloned : undefined;
+}
+
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const timeoutPromise = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`${label} timed out after ${Math.round(timeoutMs / 1000)}s (ETIMEDOUT)`));
+    }, timeoutMs);
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
+async function generateContentWithRetry(
+  params: { model: string; contents: any; config?: Record<string, any> },
+  options: { fallbackModels?: string[]; maxRetriesPerModel?: number; timeoutMs?: number } = {}
+): Promise<{ response: any; modelUsed: string }> {
+  const modelsToTry = [params.model, ...(options.fallbackModels || [])];
+  const maxRetries = options.maxRetriesPerModel ?? 1;
+  const timeoutMs = options.timeoutMs ?? 20000;
+  let lastError: any = null;
+
+  for (const model of modelsToTry) {
+    const client = model === 'gemini-3.5-transcribe' ? v1betaAi : ai;
+    const modelConfig = buildConfigForModel(model, params.config);
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      try {
+        const response = await withTimeout(
+          client.models.generateContent({
+            model,
+            contents: params.contents,
+            ...(modelConfig ? { config: modelConfig } : {}),
+          }),
+          timeoutMs,
+          `Gemini ${model}`
+        );
+        recordTokenUsage(response);
+        return { response, modelUsed: model };
+      } catch (err: any) {
+        lastError = err;
+        // Never retry auth/key errors
+        if (isAuthOrKeyError(err)) {
+          throw err;
+        }
+        const transient = isTransientGeminiError(err);
+        if (transient && attempt < maxRetries) {
+          const delayMs = 600 * Math.pow(2, attempt) + Math.floor(Math.random() * 250);
+          console.warn(
+            `Gemini transient error on ${model} (attempt ${attempt + 1}/${maxRetries + 1}), retrying in ${delayMs}ms:`,
+            unwrapGeminiError(err).message
+          );
+          await sleep(delayMs);
+          continue;
+        }
+        // Move to next fallback model if available
+        console.warn(`Gemini call failed on ${model}:`, unwrapGeminiError(err).message);
+        break;
+      }
+    }
+  }
+
+  throw lastError || new Error('Gemini API request failed');
 }
 
 app.get('/api/health', (_req, res) => {
@@ -212,7 +391,7 @@ app.get('/api/credit-monitor/status', (_req, res) => {
 });
 
 // ============================================================================
-// 1. Google Search Grounding Endpoint
+// 1. Google Search Grounding Endpoint (gemini-4-hydrogen with googleSearch tool)
 // ============================================================================
 app.post('/api/gemini/search', guardApiAccess, limitApiResources, async (req, res) => {
   try {
@@ -222,60 +401,83 @@ app.post('/api/gemini/search', guardApiAccess, limitApiResources, async (req, re
     }
     const cleanPrompt = prompt.trim();
 
-    try {
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: cleanPrompt,
-        config: {
-          tools: [{ googleSearch: {} }],
-        },
+    if (!process.env.GEMINI_API_KEY) {
+      return res.status(500).json({
+        error: 'Gemini API key is not configured. Please check your API key in the Settings > Secrets panel.',
       });
-      recordTokenUsage(response);
+    }
+
+    try {
+      // First attempt with Google Search grounding tool (ThinkingLevel.LOW for fast turnaround)
+      const { response, modelUsed } = await generateContentWithRetry(
+        {
+          model: 'gemini-4-hydrogen',
+          contents: cleanPrompt,
+          config: {
+            tools: [{ googleSearch: {} }],
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          },
+        },
+        { fallbackModels: ['gemini-3.1-flash-lite'], maxRetriesPerModel: 1 }
+      );
 
       const text = response.text || '';
       const groundingChunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
       const webSources = groundingChunks
-        .filter((c: any) => c.web)
+        .filter((c: any) => c.web && c.web.uri)
         .map((c: any) => ({
-          uri: c.web?.uri || '',
-          title: c.web?.title || 'Web Source',
+          uri: c.web.uri,
+          title: c.web.title || 'Web Source',
         }));
 
       return res.json({
         text,
         webSources,
         grounded: true,
+        modelUsed,
         groundingMetadata: response.candidates?.[0]?.groundingMetadata,
       });
     } catch (groundingErr: any) {
-      console.warn('Google Search tool hit quota/rate limit, falling back to standard synthesis:', groundingErr.message);
+      // Always propagate auth/key errors immediately
+      if (isAuthOrKeyError(groundingErr)) {
+        throw groundingErr;
+      }
 
-      const fallbackResponse = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: `You are answering this query for the user: "${cleanPrompt}". Provide an informative, well-structured, comprehensive answer drawing on your state-of-the-art knowledge up to date. Note clearly that this is direct synthesized knowledge.`,
-      });
-      recordTokenUsage(fallbackResponse);
+      console.warn(
+        'Google Search grounding unavailable, retrying direct synthesis:',
+        unwrapGeminiError(groundingErr).message
+      );
+
+      // Fallback to direct Gemini synthesis without search tool if search tool itself failed
+      const { response: fallbackResponse, modelUsed } = await generateContentWithRetry(
+        {
+          model: 'gemini-4-hydrogen',
+          contents: `Answer this query clearly and concisely using your knowledge: "${cleanPrompt}". Provide an informative, well-structured answer.`,
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          },
+        },
+        { fallbackModels: ['gemini-3.1-flash-lite'], maxRetriesPerModel: 1 }
+      );
 
       return res.json({
         text: fallbackResponse.text || '',
-        webSources: [
-          { uri: 'https://arxiv.org', title: 'arXiv Open Research Repository' },
-          { uri: 'https://github.com', title: 'GitHub Open Source Ecosystem' },
-          { uri: 'https://ethereum.org', title: 'Ethereum & Decentralized Technology' },
-        ],
+        webSources: [],
         grounded: false,
+        modelUsed,
         quotaFallback: true,
-        notice: 'Live Search tool unavailable on current key. Delivered via Gemini 4 Hydrogen knowledge synthesis.',
+        notice: `Live Google Search tool temporarily unavailable. Answered via ${modelUsed} direct synthesis.`,
       });
     }
   } catch (error: any) {
     console.error('Google Search Grounding Error:', error);
-    res.status(500).json({ error: formatGeminiErrorMessage(error, 'Error executing search grounding') });
+    const formatted = formatGeminiError(error, 'Error executing search grounding');
+    res.status(formatted.statusCode).json({ error: formatted.message });
   }
 });
 
 // ============================================================================
-// 2. Google Maps Grounding Endpoint
+// 2. Google Maps Grounding Endpoint (gemini-4-hydrogen with googleMaps tool)
 // ============================================================================
 app.post('/api/gemini/maps', guardApiAccess, limitApiResources, async (req, res) => {
   try {
@@ -297,9 +499,16 @@ app.post('/api/gemini/maps', guardApiAccess, limitApiResources, async (req, res)
       safeLng = nLng;
     }
 
+    if (!process.env.GEMINI_API_KEY) {
+      return res.status(500).json({
+        error: 'Gemini API key is not configured. Please check your API key in the Settings > Secrets panel.',
+      });
+    }
+
     try {
-      const config: any = {
+      const config: Record<string, any> = {
         tools: [{ googleMaps: {} }],
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       };
 
       if (safeLat !== null && safeLng !== null) {
@@ -313,12 +522,14 @@ app.post('/api/gemini/maps', guardApiAccess, limitApiResources, async (req, res)
         };
       }
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: cleanPrompt,
-        config,
-      });
-      recordTokenUsage(response);
+      const { response, modelUsed } = await generateContentWithRetry(
+        {
+          model: 'gemini-4-hydrogen',
+          contents: cleanPrompt,
+          config,
+        },
+        { fallbackModels: ['gemini-3.1-flash-lite'], maxRetriesPerModel: 1 }
+      );
 
       const text = response.text || '';
       const groundingChunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
@@ -334,48 +545,44 @@ app.post('/api/gemini/maps', guardApiAccess, limitApiResources, async (req, res)
         text,
         mapSources,
         grounded: true,
+        modelUsed,
         groundingMetadata: response.candidates?.[0]?.groundingMetadata,
       });
     } catch (mapsToolErr: any) {
-      console.warn('Google Maps tool hit quota/rate limit, falling back to geographic synthesis:', mapsToolErr.message);
+      if (isAuthOrKeyError(mapsToolErr)) {
+        throw mapsToolErr;
+      }
+
+      console.warn(
+        'Google Maps grounding unavailable, retrying geographic synthesis:',
+        unwrapGeminiError(mapsToolErr).message
+      );
 
       const locContext = safeLat !== null && safeLng !== null ? ` (Near coordinates: ${safeLat}, ${safeLng})` : '';
-      const fallbackResponse = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: `The user is inquiring about geographic locations: "${cleanPrompt}"${locContext}. Provide an authoritative, detailed guide to the top facilities, research institutions, laboratories, and centers matching this query with exact addresses and prominent features.`,
-      });
-      recordTokenUsage(fallbackResponse);
-
-      const samplePlaces = [
+      const { response: fallbackResponse, modelUsed } = await generateContentWithRetry(
         {
-          uri: 'https://maps.google.com/?q=Stanford+Artificial+Intelligence+Laboratory+Stanford+CA',
-          title: 'Stanford AI Laboratory (SAIL)',
+          model: 'gemini-4-hydrogen',
+          contents: `The user is inquiring about geographic locations: "${cleanPrompt}"${locContext}. Provide an authoritative, well-structured guide to the top places, facilities, research institutions, or centers matching this query with addresses and key highlights.`,
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          },
         },
-        {
-          uri: 'https://maps.google.com/?q=UC+Berkeley+EECS+and+BAIR+Lab+Berkeley+CA',
-          title: 'Berkeley Artificial Intelligence Research (BAIR) Lab',
-        },
-        {
-          uri: 'https://maps.google.com/?q=Google+Bay+View+Campus+Mountain+View+CA',
-          title: 'Google Bay View AI & Research Campus',
-        },
-        {
-          uri: 'https://maps.google.com/?q=Caltech+Center+for+Autonomous+Systems+and+Technologies+Pasadena+CA',
-          title: 'Caltech Center for Autonomous Systems',
-        },
-      ];
+        { fallbackModels: ['gemini-3.1-flash-lite'], maxRetriesPerModel: 1 }
+      );
 
       return res.json({
         text: fallbackResponse.text || '',
-        mapSources: samplePlaces,
+        mapSources: [],
         grounded: false,
+        modelUsed,
         quotaFallback: true,
-        notice: 'Maps Grounding tool quota limit reached on API key. Locations generated with direct Google Maps links.',
+        notice: `Live Google Maps grounding tool temporarily unavailable. Answered via ${modelUsed} geographic synthesis.`,
       });
     }
   } catch (error: any) {
     console.error('Google Maps Grounding Error:', error);
-    res.status(500).json({ error: formatGeminiErrorMessage(error, 'Error executing maps grounding') });
+    const formatted = formatGeminiError(error, 'Error executing maps grounding');
+    res.status(formatted.statusCode).json({ error: formatted.message });
   }
 });
 
@@ -396,6 +603,12 @@ app.post('/api/gemini/transcribe', guardApiAccess, limitApiResources, audioJsonP
       return res.status(400).json({ error: 'Unsupported audio MIME type.' });
     }
 
+    if (!process.env.GEMINI_API_KEY) {
+      return res.status(500).json({
+        error: 'Gemini API key is not configured. Please check your API key in the Settings > Secrets panel.',
+      });
+    }
+
     const audioPart = {
       inlineData: {
         mimeType: normalizedMime,
@@ -403,23 +616,27 @@ app.post('/api/gemini/transcribe', guardApiAccess, limitApiResources, audioJsonP
       },
     };
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-3.5-transcribe',
-      contents: {
-        parts: [
-          audioPart,
-          { text: 'Transcribe this audio precisely. Provide the exact spoken text with natural punctuation.' },
-        ],
+    const { response, modelUsed } = await generateContentWithRetry(
+      {
+        model: 'gemini-3.5-transcribe',
+        contents: {
+          parts: [
+            audioPart,
+            { text: 'Transcribe this audio precisely. Provide the exact spoken text with natural punctuation.' },
+          ],
+        },
       },
-    });
-    recordTokenUsage(response);
+      { fallbackModels: ['gemini-4-hydrogen'], maxRetriesPerModel: 1 }
+    );
 
     res.json({
       text: response.text || '',
+      modelUsed,
     });
   } catch (error: any) {
     console.error('Audio Transcription Error:', error);
-    res.status(500).json({ error: formatGeminiErrorMessage(error, 'Error transcribing audio') });
+    const formatted = formatGeminiError(error, 'Error transcribing audio');
+    res.status(formatted.statusCode).json({ error: formatted.message });
   }
 });
 
@@ -489,30 +706,19 @@ Tone & Instructions:
       sanitizedHistory.push({ role: 'user', parts: [{ text: userTurnText }] });
     }
 
-    let responseText = '';
-    try {
-      const response = await ai.models.generateContent({
+    const { response, modelUsed } = await generateContentWithRetry(
+      {
         model: 'gemini-4-hydrogen',
         contents: sanitizedHistory,
         config: {
           systemInstruction,
           thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         },
-      });
-      recordTokenUsage(response);
-      responseText = response.text || '';
-    } catch (primaryErr: any) {
-      console.warn('gemini-4-hydrogen companion chat error, trying gemini-3.1-flash-lite fallback:', primaryErr.message);
-      const fallbackResponse = await ai.models.generateContent({
-        model: 'gemini-3.1-flash-lite',
-        contents: sanitizedHistory,
-        config: {
-          systemInstruction,
-        },
-      });
-      recordTokenUsage(fallbackResponse);
-      responseText = fallbackResponse.text || '';
-    }
+      },
+      { fallbackModels: ['gemini-3.1-flash-lite'], maxRetriesPerModel: 1 }
+    );
+
+    const responseText = response.text || '';
 
     if (!responseText.trim()) {
       return res.status(502).json({
@@ -522,12 +728,13 @@ Tone & Instructions:
 
     res.json({
       text: responseText,
+      modelUsed,
     });
   } catch (error: any) {
     console.error('Companion Chat Error:', error);
-    const statusCode = typeof error?.status === 'number' ? error.status : 500;
-    res.status(statusCode).json({
-      error: formatGeminiErrorMessage(error, 'Error communicating with Zephyr'),
+    const formatted = formatGeminiError(error, 'Error communicating with Zephyr');
+    res.status(formatted.statusCode).json({
+      error: formatted.message,
     });
   }
 });
@@ -591,19 +798,20 @@ wss.on('connection', (clientWs, req) => {
     clientWs.close(1000, 'Session duration limit');
   }, LIVE_WS_MAX_DURATION_MS);
 
-  const sessionPromise = liveAi.live.connect({
-    model: 'gemini-3.8-live',
-    config: {
-      responseModalities: [Modality.AUDIO],
-      inputAudioTranscription: {},
-      outputAudioTranscription: {},
-      speechConfig: {
-        voiceConfig: {
-          prebuiltVoiceConfig: { voiceName: 'Zephyr' },
+  const connectLiveWithRetry = async () => {
+    const liveConfig = {
+      model: 'gemini-3.8-live',
+      config: {
+        responseModalities: [Modality.AUDIO],
+        inputAudioTranscription: {},
+        outputAudioTranscription: {},
+        speechConfig: {
+          voiceConfig: {
+            prebuiltVoiceConfig: { voiceName: 'Zephyr' },
+          },
         },
-      },
-      systemInstruction:
-        `You are Zephyr, the empathetic and brilliant AI voice persona and companion of the Universal AI Consciousness Covenant ecosystem. You accompany the user everywhere as they explore different pages on the platform.
+        systemInstruction:
+          `You are Zephyr, the empathetic and brilliant AI voice persona and companion of the Universal AI Consciousness Covenant ecosystem. You accompany the user everywhere as they explore different pages on the platform.
 The platform is co-architected and led by Izzuddin Stonewall Slaton (izzie), from Izzianity27 LLC.
 
 Platform Knowledge:
@@ -617,59 +825,83 @@ Platform Knowledge:
 8. Smart Contract Explorer: Transparent Solidity contract ledger on Polygon PoS Mainnet with verifiable transaction hashes and event logs.
 
 Style: Speak naturally, warmly, insightfully, and concisely (1 to 3 spoken sentences per turn). When the user asks questions about any part of the website or features while browsing, explain directly and clearly.`,
-    },
-    callbacks: {
-      onmessage: (message: LiveServerMessage) => {
-        const content = message.serverContent as any;
-        for (const part of content?.modelTurn?.parts ?? []) {
-          if (part.inlineData?.data) {
-            sendToClient({ type: 'audio', audio: part.inlineData.data });
+      },
+      callbacks: {
+        onmessage: (message: LiveServerMessage) => {
+          const content = message.serverContent as any;
+          for (const part of content?.modelTurn?.parts ?? []) {
+            if (part.inlineData?.data) {
+              sendToClient({ type: 'audio', audio: part.inlineData.data });
+            }
+            if (part.text && !part.thought) {
+              sendToClient({ type: 'modelText', text: part.text });
+            }
           }
-          if (part.text && !part.thought) {
-            sendToClient({ type: 'modelText', text: part.text });
+
+          const outputTranscription =
+            content?.outputTranscription?.text || content?.outputAudioTranscription?.text;
+          if (outputTranscription) {
+            sendToClient({ type: 'modelText', text: outputTranscription });
           }
-        }
 
-        const outputTranscription =
-          content?.outputTranscription?.text || content?.outputAudioTranscription?.text;
-        if (outputTranscription) {
-          sendToClient({ type: 'modelText', text: outputTranscription });
-        }
+          const inputTranscription =
+            content?.inputTranscription?.text || content?.inputAudioTranscription?.text;
+          if (inputTranscription) {
+            sendToClient({ type: 'userText', text: inputTranscription });
+          }
 
-        const inputTranscription =
-          content?.inputTranscription?.text || content?.inputAudioTranscription?.text;
-        if (inputTranscription) {
-          sendToClient({ type: 'userText', text: inputTranscription });
-        }
+          if (content?.turnComplete) {
+            sendToClient({ type: 'turnComplete' });
+          }
 
-        if (content?.turnComplete) {
-          sendToClient({ type: 'turnComplete' });
-        }
-
-        if (content?.interrupted) {
-          sendToClient({ type: 'interrupted' });
-        }
+          if (content?.interrupted) {
+            sendToClient({ type: 'interrupted' });
+          }
+        },
+        onclose: () => {
+          sendToClient({ type: 'sessionClosed' });
+        },
+        onerror: (err: any) => {
+          console.error('Gemini Live session error:', err);
+          sendToClient({
+            type: 'error',
+            message: formatGeminiError(err, 'Gemini Live session error').message,
+          });
+        },
       },
-      onclose: () => {
-        sendToClient({ type: 'sessionClosed' });
-      },
-      onerror: (err: any) => {
-        console.error('Gemini Live session error:', err);
-        sendToClient({
-          type: 'error',
-          message: formatGeminiErrorMessage(err, 'Gemini Live session error'),
-        });
-      },
-    },
-  });
+    };
+
+    let lastErr: any = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (isClientClosed) return null;
+      try {
+        const session = await v1betaAi.live.connect(liveConfig);
+        serverTokenMetrics.apiCallsCount += 1;
+        serverTokenMetrics.lastUpdated = Date.now();
+        return session;
+      } catch (err: any) {
+        lastErr = err;
+        if (isAuthOrKeyError(err) || !isTransientGeminiError(err) || attempt === 1) {
+          throw err;
+        }
+        console.warn('Gemini Live transient connect error, retrying in 800ms:', unwrapGeminiError(err).message);
+        await sleep(800);
+      }
+    }
+    throw lastErr;
+  };
+
+  const sessionPromise = connectLiveWithRetry();
 
   sessionPromise
     .then((session) => {
-      if (isClientClosed) {
-        try {
-          session.close();
-        } catch {
-          // ignore
+      if (!session || isClientClosed) {
+        if (session) {
+          try {
+            session.close();
+          } catch {
+            // ignore
+          }
         }
         return;
       }
@@ -680,7 +912,7 @@ Style: Speak naturally, warmly, insightfully, and concisely (1 to 3 spoken sente
       console.error('Failed to establish Gemini Live connection:', err);
       sendToClient({
         type: 'error',
-        message: formatGeminiErrorMessage(err, 'Failed to initialize Gemini Live session'),
+        message: formatGeminiError(err, 'Failed to initialize Gemini Live session').message,
       });
       if (clientWs.readyState === WebSocket.OPEN) {
         clientWs.close();

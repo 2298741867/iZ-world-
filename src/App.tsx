@@ -165,9 +165,14 @@ export default function App() {
     setContributors(prev => [newContributor, ...prev]);
   };
 
-  const handlePayForApp = (app: PaidApp, quantity: number, userWallet: string) => {
+  const handlePayForApp = (app: PaidApp, quantity: number, userWallet: string): { licenseKey: string; txHash: string } => {
     const totalCost = app.priceUtc * quantity;
-    const generatedLicense = `UTC-${app.id.slice(0, 4).toUpperCase()}-${Math.floor(1000 + Math.random() * 9000)}-${Math.floor(1000 + Math.random() * 9000)}`;
+    const existingSub = subscriptions.find(
+      s => s.appId === app.id && s.userWallet.toLowerCase() === userWallet.toLowerCase()
+    );
+    const generatedLicense =
+      existingSub?.licenseKey ||
+      `UTC-${app.id.slice(0, 4).toUpperCase()}-${Math.floor(1000 + Math.random() * 9000)}-${Math.floor(1000 + Math.random() * 9000)}`;
     const txHash = '0x' + Array.from({length: 64}, () => Math.floor(Math.random()*16).toString(16)).join('');
 
     // Deduct from profile credits spent
@@ -224,6 +229,8 @@ export default function App() {
       appContract: app.contractAddress
     };
     setRedemptions(prev => [newRedemption, ...prev]);
+
+    return { licenseKey: generatedLicense, txHash };
   };
 
   const handleAddPlaylist = (newPlaylist: SpotifyPlaylist) => {

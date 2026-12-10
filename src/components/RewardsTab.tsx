@@ -31,7 +31,13 @@ export const RewardsTab: React.FC<RewardsTabProps> = ({
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [streakOnlyFilter, setStreakOnlyFilter] = useState(false);
-  const [inspectedProfile, setInspectedProfile] = useState<ParticipantProfile | null>(null);
+  const [inspectedProfileWallet, setInspectedProfileWallet] = useState<string | null>(null);
+  const inspectedProfile = inspectedProfileWallet
+    ? profiles.find(p => p.wallet.toLowerCase() === inspectedProfileWallet.toLowerCase()) || null
+    : null;
+  const setInspectedProfile = (profile: ParticipantProfile | null) => {
+    setInspectedProfileWallet(profile?.wallet || null);
+  };
   const [burnAmount, setBurnAmount] = useState(50);
   const [selectedProposal, setSelectedProposal] = useState('Proposal #12: Expand Differential Privacy Grants for Edge Nodes');
   const [burnSuccess, setBurnSuccess] = useState(false);

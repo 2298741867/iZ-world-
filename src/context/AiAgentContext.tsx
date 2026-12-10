@@ -426,14 +426,24 @@ export const AiAgentProvider: React.FC<{
         }),
       });
 
-      const data = await res.json();
+      const rawBody = await res.text();
+      let data: { text?: string; error?: string } = {};
+      try {
+        data = rawBody ? JSON.parse(rawBody) : {};
+      } catch {
+        data = { error: rawBody || `Zephyr returned status ${res.status}` };
+      }
       setIsModelSpeaking(false);
 
       if (!res.ok) {
         throw new Error(data.error || 'Failed to fetch response from Zephyr');
       }
 
-      const answer = data.text;
+      const answer = data.text || '';
+      if (!answer.trim()) {
+        throw new Error('Zephyr returned an empty response. Please try again.');
+      }
+
       setLiveTranscript(prev => [
         ...prev,
         { id: 'm-' + Date.now(), sender: 'model', text: answer, timestamp: Date.now() }
