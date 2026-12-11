@@ -986,6 +986,19 @@ async function setupServer() {
   });
 }
 
-setupServer().catch((err) => {
-  console.error('Failed to start server:', err);
-});
+export {
+  app,
+  timingSafeMatch,
+  isOriginAllowed,
+  isTokenAuthorized,
+  recordTokenUsage,
+  serverTokenMetrics,
+  unwrapGeminiError,
+  isTransientGeminiError,
+};
+
+if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
+  setupServer().catch((err) => {
+    console.error('Failed to start server:', err);
+  });
+}

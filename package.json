@@ -10,6 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
+    "test": "GEMINI_API_KEY=ci-test-key tsx --test tests/unit.test.ts",
     "journeys": "node journeys/run-journeys.mjs"
   },
   "dependencies": {
