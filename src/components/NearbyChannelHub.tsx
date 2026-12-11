@@ -69,6 +69,7 @@ export const NearbyChannelHub: React.FC<NearbyChannelHubProps> = ({
 
   const [channels, setChannels] = useState<LiveChannelItem[]>([]);
   const [loadingChannels, setLoadingChannels] = useState(true);
+  const [channelsError, setChannelsError] = useState<string | null>(null);
   const [networkContext, setNetworkContext] = useState<{
     networkSignature: string;
     networkLabel: string;
@@ -124,20 +125,39 @@ export const NearbyChannelHub: React.FC<NearbyChannelHubProps> = ({
   const wsRef = useRef<WebSocket | null>(null);
   const tunedChannelIdRef = useRef<number | null>(null);
   tunedChannelIdRef.current = tunedChannelId;
+  const dbUserRef = useRef(dbUser);
+  dbUserRef.current = dbUser;
+  const refreshProfileRef = useRef(refreshProfile);
+  refreshProfileRef.current = refreshProfile;
+  const channelsRef = useRef<LiveChannelItem[]>(channels);
+  channelsRef.current = channels;
 
   const fetchChannels = useCallback(async () => {
     try {
+      setChannelsError(null);
       const params = new URLSearchParams();
       if (appliedRoomKey.trim()) params.set('roomKey', appliedRoomKey.trim());
       if (pairedBluetoothDevice?.id) params.set('bluetoothBeaconId', pairedBluetoothDevice.id);
 
       const res = await fetch(`/api/channels?${params.toString()}`);
-      if (!res.ok) throw new Error('Unable to load live channels');
+      if (!res.ok) throw new Error('Unable to load live channels right now.');
       const data = await res.json();
       setNetworkContext(data.networkContext || null);
       setChannels(Array.isArray(data.channels) ? data.channels : []);
     } catch (err) {
       console.error('Failed loading channels:', err);
+      setChannelsError('Live channels are temporarily unavailable. Please retry in a moment.');
+      // Still resolve local Wi-Fi / room zone cleanly
+      try {
+        const ctxParams = new URLSearchParams();
+        if (appliedRoomKey.trim()) ctxParams.set('roomKey', appliedRoomKey.trim());
+        const ctxRes = await fetch(`/api/channels/network-context?${ctxParams.toString()}`);
+        if (ctxRes.ok) {
+          setNetworkContext(await ctxRes.json());
+        }
+      } catch {
+        // ignore network-context fallback error
+      }
     } finally {
       setLoadingChannels(false);
     }
@@ -198,19 +218,22 @@ export const NearbyChannelHub: React.FC<NearbyChannelHubProps> = ({
             )
           );
         } else if (msg.type === 'channel_tick') {
-          setChannels((prev) => {
-            const target = prev.find((c) => c.id === msg.channelId);
-            if (target && dbUser) {
-              if (target.hostUserId === dbUser.id && msg.hostUtcAwarded > 0) {
-                applyUtcDelta(msg.hostUtcAwarded, 'host');
-                setLiveFeedNote(
-                  `+${msg.hostUtcAwarded.toFixed(2)} UTC earned from ${msg.activeListenerCount} live listener(s) (${msg.multiplier}x)`
-                );
-              } else if (tunedChannelIdRef.current === msg.channelId && msg.listenerUtcAwarded > 0) {
-                applyUtcDelta(msg.listenerUtcAwarded, 'listener');
-              }
+          const target = channelsRef.current.find((c) => c.id === msg.channelId);
+          const activeUser = dbUserRef.current;
+          if (target && activeUser) {
+            if (target.hostUserId === activeUser.id && msg.hostUtcAwarded > 0) {
+              applyUtcDelta(msg.hostUtcAwarded, 'host');
+              setLiveFeedNote(
+                `+${msg.hostUtcAwarded.toFixed(2)} UTC earned from ${msg.activeListenerCount} live listener(s) (${msg.multiplier}x)`
+              );
+              refreshProfileRef.current().catch(() => undefined);
+            } else if (tunedChannelIdRef.current === msg.channelId && msg.listenerUtcAwarded > 0) {
+              applyUtcDelta(msg.listenerUtcAwarded, 'listener');
+              refreshProfileRef.current().catch(() => undefined);
             }
-            return prev.map((ch) =>
+          }
+          setChannels((prev) =>
+            prev.map((ch) =>
               ch.id === msg.channelId
                 ? {
                     ...ch,
@@ -226,8 +249,8 @@ export const NearbyChannelHub: React.FC<NearbyChannelHubProps> = ({
                     ),
                   }
                 : ch
-            );
-          });
+            )
+          );
         } else if (msg.type === 'error') {
           setWsError(msg.message || 'Live channel sync error.');
         }
@@ -246,7 +269,7 @@ export const NearbyChannelHub: React.FC<NearbyChannelHubProps> = ({
       }
       wsRef.current = null;
     };
-  }, [firebaseUser?.uid, dbUser?.id, applyUtcDelta]);
+  }, [firebaseUser?.uid, applyUtcDelta]);
 
   // Re-authenticate socket when Firebase user signs in after socket already opened
   useEffect(() => {
@@ -613,6 +636,19 @@ export const NearbyChannelHub: React.FC<NearbyChannelHubProps> = ({
         {wsError && (
           <div className="p-3 rounded-lg bg-rose-950/40 border border-rose-500/40 text-rose-300 text-xs">
             {wsError}
+          </div>
+        )}
+
+        {channelsError && (
+          <div className="p-3 rounded-lg bg-amber-950/40 border border-amber-500/40 text-amber-200 text-xs flex items-center justify-between gap-3">
+            <span>{channelsError}</span>
+            <button
+              type="button"
+              onClick={fetchChannels}
+              className="px-2.5 py-1 rounded-md bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 font-semibold shrink-0 cursor-pointer"
+            >
+              Retry
+            </button>
           </div>
         )}
 

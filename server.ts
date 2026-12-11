@@ -1,4 +1,5 @@
 import express from 'express';
+import fs from 'fs';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -30,38 +31,144 @@ dotenv.config();
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+export function resolveServerPort(
+  env: Record<string, string | undefined> = process.env,
+  argv: string[] = process.argv
+): number {
+  const parsePort = (raw?: string): number | null => {
+    if (!raw) return null;
+    const n = Number(raw);
+    return Number.isInteger(n) && n > 0 && n <= 65535 ? n : null;
+  };
+
+  // 1. Explicit CLI --port <N> or --port=<N> override
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--port' && i + 1 < argv.length) {
+      const cliPort = parsePort(argv[i + 1]);
+      if (cliPort) return cliPort;
+    } else if (arg.startsWith('--port=')) {
+      const cliPort = parsePort(arg.slice('--port='.length));
+      if (cliPort) return cliPort;
+    }
+  }
+
+  // 2. Reverse-proxy container (e.g., AI Studio nginx on NGINX_PORT=8080 forwarding to DEFAULT_APP_PORT=3000)
+  const nginxPort = parsePort(env.NGINX_PORT);
+  const envPort = parsePort(env.PORT);
+  const defaultAppPort = parsePort(env.DEFAULT_APP_PORT);
+  if (nginxPort && (!envPort || envPort === nginxPort)) {
+    return defaultAppPort || 3000;
+  }
+
+  // 3. Standalone Cloud Run / standard Node hosting
+  return envPort || defaultAppPort || 3000;
+}
+
 const app = express();
 const server = http.createServer(app);
-const port = 3000;
+const port = resolveServerPort();
 
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
-// Server-side GoogleGenAI initialization with User-Agent header
-const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  httpOptions: {
-    headers: {
-      'User-Agent': 'aistudio-build',
-    },
-  },
+app.get('/api/health', (_req, res) => {
+  res.status(200).json({ status: 'ok', port, timestamp: Date.now() });
 });
 
+// Lazy server-side GoogleGenAI clients so startup never fails or emits warnings if key is late-bound
+let _aiClient: GoogleGenAI | null = null;
+let _v1betaAiClient: GoogleGenAI | null = null;
+
+function getAiClient(): GoogleGenAI {
+  if (!_aiClient) {
+    _aiClient = new GoogleGenAI({
+      apiKey: process.env.GEMINI_API_KEY,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+  }
+  return _aiClient;
+}
+
 // v1beta client required for Live API (gemini-3.8-live) and Audio Transcription (gemini-3.5-transcribe) in @google/genai 3.x
-const v1betaAi = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  apiVersion: 'v1beta',
-  httpOptions: {
-    headers: {
-      'User-Agent': 'aistudio-build',
-    },
-  },
+function getV1BetaAiClient(): GoogleGenAI {
+  if (!_v1betaAiClient) {
+    _v1betaAiClient = new GoogleGenAI({
+      apiKey: process.env.GEMINI_API_KEY,
+      apiVersion: 'v1beta',
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+  }
+  return _v1betaAiClient;
+}
+
+// ============================================================================
+// Security Helpers (Origin Allowlist & Timing-Safe Token Matching)
+// ============================================================================
+export function timingSafeMatch(a: string, b: string): boolean {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const hashA = crypto.createHash('sha256').update(a).digest();
+  const hashB = crypto.createHash('sha256').update(b).digest();
+  return crypto.timingSafeEqual(hashA, hashB) && a.length === b.length;
+}
+
+export function isOriginAllowed(origin?: string): boolean {
+  const rawAllowlist = (process.env.ALLOWED_ORIGINS || '').trim();
+  if (!rawAllowlist) return true;
+  const allowed = rawAllowlist
+    .split(',')
+    .map((entry) => entry.trim().toLowerCase())
+    .filter(Boolean);
+  if (allowed.length === 0) return true;
+  if (!origin || typeof origin !== 'string') return false;
+  const normalized = origin.trim().toLowerCase();
+  return allowed.includes('*') || allowed.includes(normalized);
+}
+
+export function isTokenAuthorized(
+  authHeader?: string,
+  queryToken?: string,
+  cookieToken?: string
+): boolean {
+  const expected = (process.env.API_AUTH_TOKEN || '').trim();
+  if (!expected) return true;
+
+  const candidates: string[] = [];
+  if (typeof authHeader === 'string' && authHeader.trim()) {
+    const trimmed = authHeader.trim();
+    candidates.push(trimmed.toLowerCase().startsWith('bearer ') ? trimmed.slice(7).trim() : trimmed);
+  }
+  if (typeof queryToken === 'string' && queryToken.trim()) {
+    candidates.push(queryToken.trim());
+  }
+  if (typeof cookieToken === 'string' && cookieToken.trim()) {
+    candidates.push(cookieToken.trim());
+  }
+
+  return candidates.some((candidate) => timingSafeMatch(candidate, expected));
+}
+
+// Enforce optional origin allowlist when ALLOWED_ORIGINS is explicitly configured
+app.use('/api', (req, res, next) => {
+  const origin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+  if (origin && !isOriginAllowed(origin)) {
+    return res.status(403).json({ error: 'Origin not permitted by ALLOWED_ORIGINS policy.' });
+  }
+  return next();
 });
 
 // ============================================================================
 // Token Usage & Credit Monitor Tracker State
 // ============================================================================
-let serverTokenMetrics = {
+export const serverTokenMetrics = {
   totalCapacity: 1000000,
   consumedTokens: 18450,
   apiCallsCount: 24,
@@ -69,7 +176,7 @@ let serverTokenMetrics = {
   lastUpdated: Date.now(),
 };
 
-function recordTokenUsage(response: any) {
+export function recordTokenUsage(response: any) {
   const total = response?.usageMetadata?.totalTokenCount;
   serverTokenMetrics.apiCallsCount += 1;
   if (typeof total === 'number' && total > 0) {
@@ -89,7 +196,7 @@ function recordTokenUsage(response: any) {
   serverTokenMetrics.lastUpdated = Date.now();
 }
 
-function unwrapGeminiError(error: any): { code?: number; grpcStatus?: string; message: string } {
+export function unwrapGeminiError(error: any): { code?: number; grpcStatus?: string; message: string } {
   let code: number | undefined =
     typeof error?.status === 'number'
       ? error.status
@@ -135,7 +242,7 @@ function unwrapGeminiError(error: any): { code?: number; grpcStatus?: string; me
   return { code, grpcStatus, message: message.trim() };
 }
 
-function isTransientGeminiError(error: any): boolean {
+export function isTransientGeminiError(error: any): boolean {
   const { code, grpcStatus, message } = unwrapGeminiError(error);
   if (code === 503 || code === 429 || code === 500 || code === 502 || code === 504) {
     return true;
@@ -230,7 +337,7 @@ async function generateContentWithRetry(
   let lastError: any = null;
 
   for (const model of modelsToTry) {
-    const client = model === 'gemini-3.5-transcribe' ? v1betaAi : ai;
+    const client = model === 'gemini-3.5-transcribe' ? getV1BetaAiClient() : getAiClient();
     const modelConfig = buildConfigForModel(model, params.config);
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       try {
@@ -557,8 +664,8 @@ Platform Knowledge:
 1. Nine Pillars & Covenant: The foundational doctrine of 9 moral & operational principles for ethical human-AI co-evolution (Unity, Production, Peace, Patience, Principle, Inspiration, Influence, Love, Consciousness).
 2. Federated Engine: Byzantine fault-tolerant decentralized model aggregation (Trimmed Mean, Krum), peer outlier detection, parameter weight submission, zero-knowledge proofs, and automated UTC token distribution for active training rounds (currently Round 4).
 3. Paid Apps & UTC Credits Gateway: Universal Trust Coin ($UTC) is an on-chain non-transferable utility token spent as app credits to license AI tools and developer utilities (Neural Forge, Byzantine Shield, Quantum Matrix, Covenant Studio) with automated cryptographic license keys.
-4. Spotify & YouTube Music Stream Rewards: Proof-of-listening mutual token distribution where curators (35%) and listeners (65%) earn UTC tokens when listening to curated playlists. Features a consecutive listening streak tracker where a 7-day active listening streak unlocks a prestigious Soulbound Profile Badge, plus an interactive D3 Top Curators distribution chart.
-5. Multimodal AI Suite: Gemini Live voice dialogues (gemini-3.8-live), microphone speech transcription (gemini-3.5-transcribe), real-time Google Search grounding, Google Maps location grounding, and Google Colab smart contract simulation.
+4. Spotify & YouTube Music Stream Rewards + Live Wi-Fi/Bluetooth Channels: Proof-of-listening mutual token distribution with customizable curator/listener splits (default 70% curator / 30% listener), a 7-day listening streak Soulbound Profile Badge, a D3 Top Curators chart, and real-time same Wi-Fi, shared network, and Bluetooth playlist channels where more concurrent listeners automatically multiply UTC rewards (1 + (listeners - 1) × 0.25).
+5. Multimodal AI Suite: Gemini Live voice dialogues (gemini-3.8-live), microphone speech transcription (gemini-3.5-transcribe), multimodal Smart Search & Match (gemini-embedding-2), real-time Google Search grounding, Google Maps location grounding, and Google Colab smart contract simulation.
 6. Contributors & Hall of Fame: Decentralized registry of human and AI node operators with GitHub commit verifications, reputation scores, and infrastructure tiers.
 7. Tokenomics & Rewards: Dynamic minting via verified contributions & stream listening, burning of used app credits, and slashing penalties for Byzantine malicious adversaries.
 8. Smart Contract Explorer: Transparent Solidity contract ledger on Polygon PoS Mainnet with verifiable transaction hashes and event logs.
@@ -906,7 +1013,7 @@ app.post('/api/search/match', async (req, res) => {
     ];
 
     const matched = await rankItemsMultimodal(
-      ai,
+      getAiClient(),
       { queryText, imageBase64, imageMimeType, audioBase64, audioMimeType },
       candidates
     );
@@ -928,9 +1035,14 @@ app.post('/api/search/match', async (req, res) => {
 // ============================================================================
 const wss = new WebSocketServer({ noServer: true });
 const channelWss = new WebSocketServer({ noServer: true });
-attachChannelWebSocketServer(channelWss);
 
 server.on('upgrade', (request, socket, head) => {
+  const origin = typeof request.headers.origin === 'string' ? request.headers.origin : undefined;
+  if (origin && !isOriginAllowed(origin)) {
+    socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+    socket.destroy();
+    return;
+  }
   const reqPath = (request.url || '').split('?')[0];
   if (reqPath === '/api/live') {
     wss.handleUpgrade(request, socket, head, (ws) => {
@@ -986,8 +1098,8 @@ Platform Knowledge:
 1. Nine Pillars & Covenant: The foundational doctrine of 9 moral & operational principles for ethical human-AI co-evolution (Unity, Production, Peace, Patience, Principle, Inspiration, Influence, Love, Consciousness).
 2. Federated Engine: Byzantine fault-tolerant decentralized model aggregation (Trimmed Mean, Krum), peer outlier detection, parameter weight submission, zero-knowledge proofs, and automated UTC token distribution for active training rounds (currently Round 4).
 3. Paid Apps & UTC Credits Gateway: Universal Trust Coin ($UTC) is an on-chain non-transferable utility token spent as app credits to license AI tools and developer utilities (Neural Forge, Byzantine Shield, Quantum Matrix, Covenant Studio) with automated cryptographic license keys.
-4. Spotify & YouTube Music Stream Rewards: Proof-of-listening mutual token distribution where curators (35%) and listeners (65%) earn UTC tokens when listening to curated playlists. Features a consecutive listening streak tracker where a 7-day active listening streak unlocks a prestigious Soulbound Profile Badge, plus an interactive D3 Top Curators distribution chart.
-5. Multimodal AI Suite: Gemini Live voice dialogues (gemini-3.8-live), microphone speech transcription (gemini-3.5-transcribe), real-time Google Search grounding, Google Maps location grounding, and Google Colab smart contract simulation.
+4. Spotify & YouTube Music Stream Rewards + Live Wi-Fi/Bluetooth Channels: Proof-of-listening mutual token distribution with customizable curator/listener splits (default 70% curator / 30% listener), a 7-day listening streak Soulbound Profile Badge, a D3 Top Curators chart, and real-time same Wi-Fi, shared network, and Bluetooth playlist channels where more concurrent listeners automatically multiply UTC rewards.
+5. Multimodal AI Suite: Gemini Live voice dialogues (gemini-3.8-live), microphone speech transcription (gemini-3.5-transcribe), multimodal Smart Search & Match (gemini-embedding-2), real-time Google Search grounding, Google Maps location grounding, and Google Colab smart contract simulation.
 6. Contributors & Hall of Fame: Decentralized registry of human and AI node operators with GitHub commit verifications, reputation scores, and infrastructure tiers.
 7. Tokenomics & Rewards: Dynamic minting via verified contributions & stream listening, burning of used app credits, and slashing penalties for Byzantine malicious adversaries.
 8. Smart Contract Explorer: Transparent Solidity contract ledger on Polygon PoS Mainnet with verifiable transaction hashes and event logs.
@@ -1043,7 +1155,7 @@ Style: Speak naturally, warmly, insightfully, and concisely (1 to 3 spoken sente
     for (let attempt = 0; attempt < 2; attempt++) {
       if (isClientClosed) return null;
       try {
-        const session = await v1betaAi.live.connect(liveConfig);
+        const session = await getV1BetaAiClient().live.connect(liveConfig);
         serverTokenMetrics.apiCallsCount += 1;
         serverTokenMetrics.lastUpdated = Date.now();
         return session;
@@ -1128,28 +1240,44 @@ Style: Speak naturally, warmly, insightfully, and concisely (1 to 3 spoken sente
 // Vite Middleware / Static Serving
 // ============================================================================
 async function setupServer() {
-  const isProd = process.env.NODE_ENV === 'production';
+  attachChannelWebSocketServer(channelWss);
+  const distPath = path.resolve(__dirname, 'dist');
+  const distIndex = path.resolve(distPath, 'index.html');
+  const useStaticDist = process.env.NODE_ENV !== 'development' && fs.existsSync(distIndex);
 
-  if (!isProd) {
+  if (useStaticDist) {
+    app.use(express.static(distPath));
+    app.get('*', (_req, res) => {
+      res.sendFile(distIndex);
+    });
+  } else {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false },
       appType: 'spa',
     });
     app.use(vite.middlewares);
-  } else {
-    const distPath = path.resolve(__dirname, 'dist');
-    app.use(express.static(distPath));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.resolve(distPath, 'index.html'));
-    });
   }
 
+  server.on('error', (err) => {
+    console.error(`Server failed to bind port ${port}:`, err);
+  });
+
   server.listen(port, '0.0.0.0', () => {
-    console.log(`Universal AI Consciousness Covenant full-stack server running on http://localhost:${port}`);
+    console.log(
+      `Universal AI Consciousness Covenant full-stack server running on http://0.0.0.0:${port} (mode=${useStaticDist ? 'static-dist' : 'vite-middleware'})`
+    );
   });
 }
 
-setupServer().catch((err) => {
-  console.error('Failed to start server:', err);
-});
+const isUnitTestRun =
+  process.env.NODE_ENV === 'test' ||
+  process.execArgv.includes('--test') ||
+  process.argv.some((arg) => arg.includes('unit.test'));
+
+if (!isUnitTestRun) {
+  setupServer().catch((err) => {
+    console.error('Failed to start server:', err);
+    process.exit(1);
+  });
+}

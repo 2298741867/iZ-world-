@@ -40,11 +40,11 @@ const TAB_NAMES: Record<string, { label: string; icon: string; questions: string
     ]
   },
   music: {
-    label: 'Spotify & YT Music Stream Rewards',
+    label: 'Live Channels & Stream Rewards',
     icon: '🎵',
     questions: [
+      'How do Wi-Fi & Bluetooth playlist channels multiply UTC rewards?',
       'How do consecutive 7-day listening streak badges work?',
-      'What is the 35% curator / 65% listener UTC reward split?',
       'How does the D3 Top Curators leaderboard distribute tokens?'
     ]
   },

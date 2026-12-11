@@ -294,7 +294,7 @@ export function attachChannelWebSocketServer(channelWss: WebSocketServer) {
   if (!payoutLoopStarted) {
     payoutLoopStarted = true;
     // Server-authoritative 10-second UTC distribution tick for channels with real connected listeners
-    setInterval(async () => {
+    const payoutTimer = setInterval(async () => {
       for (const [channelId, room] of activeRooms.entries()) {
         if (!room.isLive || !room.isPlaying || room.listeners.size === 0) {
           continue;
@@ -333,10 +333,12 @@ export function attachChannelWebSocketServer(channelWss: WebSocketServer) {
         }
       }
     }, 10000);
+    payoutTimer.unref?.();
   }
 
   channelWss.on('connection', (ws: WebSocket, req: IncomingMessage) => {
     const netCtx = deriveNetworkSignature(req);
+    let pendingAuth: Promise<void> | null = null;
 
     const send = (payload: Record<string, any>) => {
       if (ws.readyState === WebSocket.OPEN) {
@@ -360,33 +362,49 @@ export function attachChannelWebSocketServer(channelWss: WebSocketServer) {
             send({ type: 'error', message: 'Missing auth token.' });
             return;
           }
-          const decoded = await adminAuth.verifyIdToken(token);
-          const dbUser = await getOrCreateUser(
-            decoded.uid,
-            decoded.email || `${decoded.uid}@users.local`,
-            decoded.name || null,
-            decoded.picture || null
-          );
-          const clientState: AuthedSocketState = {
-            ws,
-            userId: dbUser.id,
-            uid: dbUser.uid,
-            displayName: dbUser.displayName || dbUser.email.split('@')[0],
-            email: dbUser.email,
-            networkSignature: netCtx.networkSignature,
-            joinedChannelId: null,
-          };
-          authedClients.set(ws, clientState);
-          send({
-            type: 'authenticated',
-            userId: dbUser.id,
-            uid: dbUser.uid,
-            displayName: clientState.displayName,
-            utcBalance: dbUser.utcBalance,
-            utcEarnedHost: dbUser.utcEarnedHost,
-            utcEarnedListener: dbUser.utcEarnedListener,
-          });
+          const authTask = (async () => {
+            const decoded = await adminAuth.verifyIdToken(token);
+            const dbUser = await getOrCreateUser(
+              decoded.uid,
+              decoded.email || `${decoded.uid}@users.local`,
+              decoded.name || null,
+              decoded.picture || null
+            );
+            const existing = authedClients.get(ws);
+            const clientState: AuthedSocketState = {
+              ws,
+              userId: dbUser.id,
+              uid: dbUser.uid,
+              displayName: dbUser.displayName || dbUser.email.split('@')[0],
+              email: dbUser.email,
+              networkSignature: netCtx.networkSignature,
+              joinedChannelId: existing ? existing.joinedChannelId : null,
+            };
+            authedClients.set(ws, clientState);
+            send({
+              type: 'authenticated',
+              userId: dbUser.id,
+              uid: dbUser.uid,
+              displayName: clientState.displayName,
+              utcBalance: dbUser.utcBalance,
+              utcEarnedHost: dbUser.utcEarnedHost,
+              utcEarnedListener: dbUser.utcEarnedListener,
+            });
+          })();
+          pendingAuth = authTask;
+          try {
+            await authTask;
+          } finally {
+            if (pendingAuth === authTask) {
+              pendingAuth = null;
+            }
+          }
           return;
+        }
+
+        // Wait for any in-flight authentication handshake to settle before processing room commands
+        if (pendingAuth) {
+          await pendingAuth.catch(() => undefined);
         }
 
         const client = authedClients.get(ws);

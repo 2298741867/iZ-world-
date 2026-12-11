@@ -1,7 +1,7 @@
 {
-  "service": "iZ-world-",
-  "executedAt": "2026-12-03T02:23:58.285Z",
-  "traceId": "0bd7b6752c525748b50a3d410d88b8cd",
+  "service": "applet",
+  "executedAt": "2026-12-11T20:29:04.370Z",
+  "traceId": "25dbcab2aa0e1a03e066fa885024b805",
   "passed": true,
   "failedSteps": 0,
   "journeys": [
@@ -64,7 +64,7 @@
           "text": "Start and finalize an OpenTelemetry W3C Trace Context span and export OTLP resourceSpans payload.",
           "ok": true,
           "result": {
-            "traceparent": "00-0bd7b6752c525748b50a3d410d88b8cd-c6f1a4298a0e4364-01"
+            "traceparent": "00-25dbcab2aa0e1a03e066fa885024b805-fc33c243507e8c71-01"
           }
         },
         {
@@ -104,8 +104,13 @@
           "text": "Validate Terraform formatting and configuration under terraform/.",
           "ok": true,
           "result": {
-            "terraformCli": "/home/stonewall272727/.local/bin/terraform",
-            "fmtCheck": "passed"
+            "terraformCli": "not-installed",
+            "filesChecked": [
+              "main.tf",
+              "outputs.tf",
+              "variables.tf",
+              "versions.tf"
+            ]
           }
         }
       ]
@@ -119,7 +124,7 @@
             {
               "key": "service.name",
               "value": {
-                "stringValue": "iZ-world-"
+                "stringValue": "applet"
               }
             },
             {
@@ -138,12 +143,12 @@
             },
             "spans": [
               {
-                "traceId": "0bd7b6752c525748b50a3d410d88b8cd",
-                "spanId": "6540b809b5b96ee9",
+                "traceId": "25dbcab2aa0e1a03e066fa885024b805",
+                "spanId": "60c780718c26e22f",
                 "name": "journey.FederatedRewardsPortalJourney.verify-html-entry",
                 "kind": 1,
-                "startTimeUnixNano": "1796264637862000000",
-                "endTimeUnixNano": "1796264637883000000",
+                "startTimeUnixNano": "1797020944276000000",
+                "endTimeUnixNano": "1797020944277000000",
                 "attributes": [
                   {
                     "key": "journey.name",
@@ -160,7 +165,7 @@
                   {
                     "key": "service.name",
                     "value": {
-                      "stringValue": "iZ-world-"
+                      "stringValue": "applet"
                     }
                   }
                 ],
@@ -169,12 +174,12 @@
                 }
               },
               {
-                "traceId": "0bd7b6752c525748b50a3d410d88b8cd",
-                "spanId": "ad57dd9b25a873ce",
+                "traceId": "25dbcab2aa0e1a03e066fa885024b805",
+                "spanId": "0ca096a563fe385d",
                 "name": "journey.FederatedRewardsPortalJourney.verify-origin-trial",
                 "kind": 1,
-                "startTimeUnixNano": "1796264637884000000",
-                "endTimeUnixNano": "1796264637885000000",
+                "startTimeUnixNano": "1797020944277000000",
+                "endTimeUnixNano": "1797020944277000000",
                 "attributes": [
                   {
                     "key": "journey.name",
@@ -191,7 +196,7 @@
                   {
                     "key": "service.name",
                     "value": {
-                      "stringValue": "iZ-world-"
+                      "stringValue": "applet"
                     }
                   }
                 ],
@@ -200,12 +205,12 @@
                 }
               },
               {
-                "traceId": "0bd7b6752c525748b50a3d410d88b8cd",
-                "spanId": "868751006d3b9f51",
+                "traceId": "25dbcab2aa0e1a03e066fa885024b805",
+                "spanId": "d39a9e1289ab7623",
                 "name": "journey.FederatedRewardsPortalJourney.verify-otel-wiring",
                 "kind": 1,
-                "startTimeUnixNano": "1796264637885000000",
-                "endTimeUnixNano": "1796264637886000000",
+                "startTimeUnixNano": "1797020944277000000",
+                "endTimeUnixNano": "1797020944278000000",
                 "attributes": [
                   {
                     "key": "journey.name",
@@ -222,7 +227,7 @@
                   {
                     "key": "service.name",
                     "value": {
-                      "stringValue": "iZ-world-"
+                      "stringValue": "applet"
                     }
                   }
                 ],
@@ -231,12 +236,12 @@
                 }
               },
               {
-                "traceId": "0bd7b6752c525748b50a3d410d88b8cd",
-                "spanId": "4b4fd0c249a21fea",
+                "traceId": "25dbcab2aa0e1a03e066fa885024b805",
+                "spanId": "7ec15def33362860",
                 "name": "journey.FederatedRewardsPortalJourney.verify-tf-wiring",
                 "kind": 1,
-                "startTimeUnixNano": "1796264637886000000",
-                "endTimeUnixNano": "1796264637887000000",
+                "startTimeUnixNano": "1797020944278000000",
+                "endTimeUnixNano": "1797020944278000000",
                 "attributes": [
                   {
                     "key": "journey.name",
@@ -253,7 +258,7 @@
                   {
                     "key": "service.name",
                     "value": {
-                      "stringValue": "iZ-world-"
+                      "stringValue": "applet"
                     }
                   }
                 ],
@@ -262,12 +267,12 @@
                 }
               },
               {
-                "traceId": "0bd7b6752c525748b50a3d410d88b8cd",
-                "spanId": "5d600943e670877c",
+                "traceId": "25dbcab2aa0e1a03e066fa885024b805",
+                "spanId": "7d659cf979c19169",
                 "name": "journey.FederatedRewardsPortalJourney.verify-terraform-stack",
                 "kind": 1,
-                "startTimeUnixNano": "1796264637888000000",
-                "endTimeUnixNano": "1796264637889000000",
+                "startTimeUnixNano": "1797020944278000000",
+                "endTimeUnixNano": "1797020944278000000",
                 "attributes": [
                   {
                     "key": "journey.name",
@@ -284,7 +289,7 @@
                   {
                     "key": "service.name",
                     "value": {
-                      "stringValue": "iZ-world-"
+                      "stringValue": "applet"
                     }
                   }
                 ],
@@ -293,12 +298,12 @@
                 }
               },
               {
-                "traceId": "0bd7b6752c525748b50a3d410d88b8cd",
-                "spanId": "9847ffadcc35e975",
+                "traceId": "25dbcab2aa0e1a03e066fa885024b805",
+                "spanId": "5957e656b6ee4759",
                 "name": "journey.TelemetryTensorFlowAndTerraformJourney.run-otel-trace",
                 "kind": 1,
-                "startTimeUnixNano": "1796264637891000000",
-                "endTimeUnixNano": "1796264637891000000",
+                "startTimeUnixNano": "1797020944278000000",
+                "endTimeUnixNano": "1797020944278000000",
                 "attributes": [
                   {
                     "key": "journey.name",
@@ -315,7 +320,7 @@
                   {
                     "key": "service.name",
                     "value": {
-                      "stringValue": "iZ-world-"
+                      "stringValue": "applet"
                     }
                   }
                 ],
@@ -324,12 +329,12 @@
                 }
               },
               {
-                "traceId": "0bd7b6752c525748b50a3d410d88b8cd",
-                "spanId": "94dbfcbfefbeabe6",
+                "traceId": "25dbcab2aa0e1a03e066fa885024b805",
+                "spanId": "e5c55684302a08a6",
                 "name": "journey.TelemetryTensorFlowAndTerraformJourney.run-tf-optimal-inference",
                 "kind": 1,
-                "startTimeUnixNano": "1796264637891000000",
-                "endTimeUnixNano": "1796264637891000000",
+                "startTimeUnixNano": "1797020944278000000",
+                "endTimeUnixNano": "1797020944278000000",
                 "attributes": [
                   {
                     "key": "journey.name",
@@ -346,7 +351,7 @@
                   {
                     "key": "service.name",
                     "value": {
-                      "stringValue": "iZ-world-"
+                      "stringValue": "applet"
                     }
                   }
                 ],
@@ -355,12 +360,12 @@
                 }
               },
               {
-                "traceId": "0bd7b6752c525748b50a3d410d88b8cd",
-                "spanId": "b82e65132e4faa55",
+                "traceId": "25dbcab2aa0e1a03e066fa885024b805",
+                "spanId": "c32f22df206346e5",
                 "name": "journey.TelemetryTensorFlowAndTerraformJourney.run-tf-anomaly-inference",
                 "kind": 1,
-                "startTimeUnixNano": "1796264637892000000",
-                "endTimeUnixNano": "1796264637892000000",
+                "startTimeUnixNano": "1797020944278000000",
+                "endTimeUnixNano": "1797020944278000000",
                 "attributes": [
                   {
                     "key": "journey.name",
@@ -377,7 +382,7 @@
                   {
                     "key": "service.name",
                     "value": {
-                      "stringValue": "iZ-world-"
+                      "stringValue": "applet"
                     }
                   }
                 ],
@@ -386,12 +391,12 @@
                 }
               },
               {
-                "traceId": "0bd7b6752c525748b50a3d410d88b8cd",
-                "spanId": "ce3774e4e0bb1390",
+                "traceId": "25dbcab2aa0e1a03e066fa885024b805",
+                "spanId": "fa1bd0bda9b57599",
                 "name": "journey.TelemetryTensorFlowAndTerraformJourney.run-terraform-check",
                 "kind": 1,
-                "startTimeUnixNano": "1796264637892000000",
-                "endTimeUnixNano": "1796264638285000000",
+                "startTimeUnixNano": "1797020944278000000",
+                "endTimeUnixNano": "1797020944370000000",
                 "attributes": [
                   {
                     "key": "journey.name",
@@ -408,7 +413,7 @@
                   {
                     "key": "service.name",
                     "value": {
-                      "stringValue": "iZ-world-"
+                      "stringValue": "applet"
                     }
                   }
                 ],

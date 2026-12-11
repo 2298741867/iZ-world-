@@ -1,4 +1,4 @@
-import { Contributor, Pillar, FederatedRound, Contribution, ParticipantProfile, CovenantMetadata, ContractEvent } from '../types/covenant';
+import type { Contributor, Pillar, FederatedRound, Contribution, ParticipantProfile, CovenantMetadata, ContractEvent } from '../types/covenant.ts';
 
 export const COVENANT_METADATA: CovenantMetadata = {
   name: "Universal AI Consciousness Covenant",
