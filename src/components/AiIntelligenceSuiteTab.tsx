@@ -1037,9 +1037,14 @@ export const AiIntelligenceSuiteTab: React.FC<AiIntelligenceSuiteTabProps> = ({
                             <span className="truncate">{place.title}</span>
                             <ExternalLink className="w-3 h-3 text-slate-500 group-hover:text-amber-400 shrink-0" />
                           </div>
-                          {place.placeAnswerSources?.reviewSnippets && (
+                          {place.placeAnswerSources?.reviewSnippets && place.placeAnswerSources.reviewSnippets.length > 0 && (
                             <p className="text-[11px] text-slate-400 mt-1 line-clamp-2 italic">
-                              "{place.placeAnswerSources.reviewSnippets[0]}"
+                              "{typeof place.placeAnswerSources.reviewSnippets[0] === 'string'
+                                ? place.placeAnswerSources.reviewSnippets[0]
+                                : place.placeAnswerSources.reviewSnippets[0]?.text ||
+                                  place.placeAnswerSources.reviewSnippets[0]?.snippet ||
+                                  place.placeAnswerSources.reviewSnippets[0]?.content ||
+                                  ''}"
                             </p>
                           )}
                         </div>

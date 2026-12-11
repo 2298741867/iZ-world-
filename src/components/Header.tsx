@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { Shield, Sparkles, Cpu, Award, BookOpen, Users, Terminal, Check, Copy, ExternalLink, Store, Music, Radio } from 'lucide-react';
+import { Shield, Sparkles, Cpu, Award, BookOpen, Users, Terminal, Check, Copy, ExternalLink, Store, Music, Radio, LogIn, LogOut } from 'lucide-react';
 import { COVENANT_METADATA } from '../data/covenantData';
 import { useAiAgent } from '../context/AiAgentContext';
+import { useAuth } from '../context/AuthContext';
 import { CreditMonitor } from './CreditMonitor';
 
 interface HeaderProps {
@@ -23,6 +24,7 @@ export const Header: React.FC<HeaderProps> = ({
 }) => {
   const [copiedContract, setCopiedContract] = useState(false);
   const { isVoiceConnected } = useAiAgent();
+  const { firebaseUser, dbUser, signIn, signOutUser } = useAuth();
 
   const copyAddress = (addr: string) => {
     navigator.clipboard.writeText(addr);
@@ -78,6 +80,36 @@ export const Header: React.FC<HeaderProps> = ({
             <span>Commit 6d87079</span>
             <ExternalLink className="w-3 h-3" />
           </a>
+          <span className="text-slate-700">|</span>
+          {firebaseUser ? (
+            <div className="flex items-center gap-2">
+              <span className="text-slate-200 truncate max-w-[140px]">
+                {dbUser?.displayName || firebaseUser.displayName || firebaseUser.email?.split('@')[0]}
+              </span>
+              {dbUser && (
+                <span className="text-emerald-400 tabular-nums font-semibold">
+                  {dbUser.utcBalance.toFixed(2)} UTC
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={signOutUser}
+                className="text-slate-400 hover:text-white flex items-center gap-1 cursor-pointer"
+                title="Sign Out"
+              >
+                <LogOut className="w-3 h-3" />
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={signIn}
+              className="text-emerald-400 hover:text-emerald-300 flex items-center gap-1 cursor-pointer"
+            >
+              <LogIn className="w-3 h-3" />
+              <span>Sign In</span>
+            </button>
+          )}
         </div>
       </div>
 

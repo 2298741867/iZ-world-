@@ -10,6 +10,8 @@ import {
 import { SpotifyPlaylist, StreamSessionEvent, ParticipantProfile, ContractEvent, MusicPlatform } from '../types/covenant';
 import { TopCuratorsD3Chart, CuratorStats } from './TopCuratorsD3Chart';
 import { UserProfileModal } from './UserProfileModal';
+import { NearbyChannelHub } from './NearbyChannelHub';
+import { SmartChannelSearch } from './SmartChannelSearch';
 
 interface SpotifyStreamRewardsTabProps {
   playlists: SpotifyPlaylist[];
@@ -32,6 +34,7 @@ export const SpotifyStreamRewardsTab: React.FC<SpotifyStreamRewardsTabProps> = (
 }) => {
   // Active playing playlist (kept live-synced by ID as playlists update)
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<string>(playlists[0]?.id || '');
+  const [selectedLiveChannelId, setSelectedLiveChannelId] = useState<number | null>(null);
   const selectedPlaylist = playlists.find(p => p.id === selectedPlaylistId) || playlists[0] || null;
   const setSelectedPlaylist = (playlist: SpotifyPlaylist | null) => {
     setSelectedPlaylistId(playlist?.id || '');
@@ -547,6 +550,28 @@ export const SpotifyStreamRewardsTab: React.FC<SpotifyStreamRewardsTabProps> = (
           </div>
         </div>
       </div>
+
+      {/* ========================================================= */}
+      {/* SECTION: WI-FI / NETWORK & BLUETOOTH LIVE CHANNELS        */}
+      {/* ========================================================= */}
+      <NearbyChannelHub
+        externalSelectedChannelId={selectedLiveChannelId}
+        onClearExternalSelection={() => setSelectedLiveChannelId(null)}
+      />
+
+      {/* ========================================================= */}
+      {/* SECTION: MULTIMODAL SMART SEARCH & MATCH                  */}
+      {/* ========================================================= */}
+      <SmartChannelSearch
+        onSelectChannelId={(channelId) => setSelectedLiveChannelId(channelId)}
+        onSelectPlaylistId={(playlistId) => {
+          const matched = playlists.find((p) => p.id === playlistId);
+          if (matched) {
+            setSelectedPlaylist(matched);
+            setIsStreaming(true);
+          }
+        }}
+      />
 
       {/* ========================================================= */}
       {/* SECTION: TOP CURATORS LEADERBOARD WITH D3 VISUALIZATION  */}

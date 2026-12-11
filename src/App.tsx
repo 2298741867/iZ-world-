@@ -42,6 +42,7 @@ import {
 } from './types/covenant';
 import { Sparkles, ExternalLink, Heart, Shield, Cpu, Github } from 'lucide-react';
 import { AiAgentProvider } from './context/AiAgentContext';
+import { AuthProvider } from './context/AuthContext';
 import { FloatingAiCompanion } from './components/FloatingAiCompanion';
 
 export default function App() {
@@ -342,8 +343,9 @@ export default function App() {
   };
 
   return (
-    <AiAgentProvider activeTab={activeTab}>
-      <div className="min-h-screen bg-[#07090e] text-slate-100 flex flex-col font-sans selection:bg-amber-500/30 selection:text-amber-200 relative">
+    <AuthProvider>
+      <AiAgentProvider activeTab={activeTab}>
+        <div className="min-h-screen bg-[#07090e] text-slate-100 flex flex-col font-sans selection:bg-amber-500/30 selection:text-amber-200 relative">
         {/* Top Header & Ticker */}
         <Header
           activeTab={activeTab}
@@ -465,6 +467,7 @@ export default function App() {
           </div>
         </footer>
       </div>
-    </AiAgentProvider>
+      </AiAgentProvider>
+    </AuthProvider>
   );
 }

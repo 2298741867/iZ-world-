@@ -3,6 +3,7 @@
   "appId": "1:798613219706:web:b365fe58da7da4ac95cec3",
   "apiKey": "AIzaSyB2H9zaUgNtW_7oqm0tuVWoNBT8MVi8SEw",
   "authDomain": "tidy-node-qpthm.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-federatedairewar-588a6e92-e091-4c21-9c08-71fa55710e9f",
   "storageBucket": "tidy-node-qpthm.firebasestorage.app",
   "messagingSenderId": "798613219706",
   "measurementId": "",
