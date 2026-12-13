@@ -16,6 +16,7 @@ interface RewardsTabProps {
   onBurnTokens: (amount: number, reason: string) => void;
   onAddEvent: (event: ContractEvent) => void;
   onNavigateToApps?: () => void;
+  onNavigateToStaking?: () => void;
   onFaucetClaim?: (recipientWallet: string, amount: number) => void;
 }
 
@@ -27,6 +28,7 @@ export const RewardsTab: React.FC<RewardsTabProps> = ({
   onBurnTokens,
   onAddEvent,
   onNavigateToApps,
+  onNavigateToStaking,
   onFaucetClaim
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
@@ -159,15 +161,26 @@ export const RewardsTab: React.FC<RewardsTabProps> = ({
           </div>
         </div>
 
-        {onNavigateToApps && (
-          <button
-            onClick={onNavigateToApps}
-            className="px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold font-mono transition-all flex items-center gap-1.5 shrink-0 shadow-lg shadow-purple-900/30"
-          >
-            <Store className="w-3.5 h-3.5" />
-            <span>Open Paid Apps Store</span>
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {onNavigateToStaking && (
+            <button
+              onClick={onNavigateToStaking}
+              className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold font-mono transition-all flex items-center gap-1.5"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>Open Staking Vault</span>
+            </button>
+          )}
+          {onNavigateToApps && (
+            <button
+              onClick={onNavigateToApps}
+              className="px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold font-mono transition-all flex items-center gap-1.5 shadow-lg shadow-purple-900/30"
+            >
+              <Store className="w-3.5 h-3.5" />
+              <span>Open Paid Apps Store</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Tokenomics Overview Cards */}
@@ -424,10 +437,10 @@ export const RewardsTab: React.FC<RewardsTabProps> = ({
               className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2.5 text-slate-200 font-mono focus:outline-none focus:border-blue-400"
             >
               {profiles.map((p) => {
-                const balance = Math.max(0, p.totalRewardsEarned - (p.appCreditsSpent || 0));
+                const balance = Math.max(0, Math.floor(p.totalRewardsEarned - (p.appCreditsSpent || 0) - (p.stakedUtc || 0)));
                 return (
                   <option key={p.wallet} value={p.wallet}>
-                    {p.githubHandle ? `@${p.githubHandle}` : p.wallet.slice(0, 10)} — {p.wallet.slice(0, 6)}...{p.wallet.slice(-4)} (Balance: {balance} UTC)
+                    {p.githubHandle ? `@${p.githubHandle}` : p.wallet.slice(0, 10)} — {p.wallet.slice(0, 6)}...{p.wallet.slice(-4)} (Liquid: {balance} UTC)
                   </option>
                 );
               })}
@@ -534,16 +547,18 @@ export const RewardsTab: React.FC<RewardsTabProps> = ({
                 <th className="py-2.5 px-3 text-center">Rounds</th>
                 <th className="py-2.5 px-3 text-center">Data Volume</th>
                 <th className="py-2.5 px-3 text-center">Stream Rewards & Streak</th>
-                <th className="py-2.5 px-3 text-center">Spent on Apps</th>
-                <th className="py-2.5 px-3 text-right">Available Credit</th>
+                <th className="py-2.5 px-3 text-center">Staked & Gov Power</th>
+                <th className="py-2.5 px-3 text-right">Liquid Credit</th>
                 <th className="py-2.5 px-2 text-center">Dossier</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/60">
               {filteredProfiles.map((p, idx) => {
                 const spent = p.appCreditsSpent || 0;
+                const staked = p.stakedUtc || 0;
+                const govWeight = p.governanceWeight || 0;
                 const streamEarned = p.streamingRewardsEarned || 0;
-                const available = Math.max(0, p.totalRewardsEarned - spent);
+                const available = Math.max(0, Math.floor(p.totalRewardsEarned - spent - staked));
                 const streakDays = p.listeningStreakDays || 0;
                 const hasStreakBadge = p.hasSevenDayStreakBadge || streakDays >= 7;
 
@@ -622,16 +637,19 @@ export const RewardsTab: React.FC<RewardsTabProps> = ({
                         <div className="text-[9px] text-slate-500 mt-0.5">{p.playlistStreamsCurated} curated</div>
                       ) : null}
                     </td>
-                    <td className="py-3 px-3 text-center">
-                      <span className="text-purple-300 font-bold">
-                        {spent} UTC
-                      </span>
+                    <td className="py-3 px-3 text-center tabular-nums">
+                      <div className="text-amber-300 font-bold">
+                        {staked.toLocaleString()} UTC
+                      </div>
+                      <div className="text-[10px] text-indigo-300">
+                        {govWeight.toLocaleString()} VP
+                      </div>
                     </td>
-                    <td className="py-3 px-3 text-right">
+                    <td className="py-3 px-3 text-right tabular-nums">
                       <span className="font-bold text-emerald-400 text-sm">
                         {available.toLocaleString()} UTC
                       </span>
-                      <div className="text-[10px] text-slate-500 font-sans">({p.totalRewardsEarned} total)</div>
+                      <div className="text-[10px] text-slate-500 font-sans">({Math.round(p.totalRewardsEarned)} earned · {spent} spent)</div>
                     </td>
                     <td className="py-3 px-2 text-center" onClick={(e) => e.stopPropagation()}>
                       <button

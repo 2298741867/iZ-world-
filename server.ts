@@ -25,6 +25,20 @@ import {
 } from './src/lib/channelRuntime.ts';
 import { rankItemsMultimodal, type SearchableItem } from './src/lib/semanticMatch.ts';
 import { INITIAL_SPOTIFY_PLAYLISTS } from './src/data/covenantData.ts';
+import Stripe from 'stripe';
+import {
+  MONTHLY_PRICE_CENTS,
+  MONTHLY_PRICE_USD,
+  isVerifiedOwner,
+  lookupStripeMembership,
+  parsePromoCodes,
+  resolveSafeAppBaseUrl,
+  signPromoPassToken,
+  updateSubscriptionCacheFromStripeSub,
+  verifyPromoCode,
+  verifyPromoPassToken,
+  type MembershipRecord,
+} from './src/lib/billingEngine.ts';
 
 dotenv.config();
 
@@ -69,12 +83,298 @@ const app = express();
 const server = http.createServer(app);
 const port = resolveServerPort();
 
+// Lazy Stripe client initialized strictly from server-side STRIPE_SECRET_KEY
+let _stripeClient: Stripe | null = null;
+function getStripeClient(): Stripe | null {
+  const key = (process.env.STRIPE_SECRET_KEY || '').trim();
+  if (!key) return null;
+  if (!_stripeClient) {
+    _stripeClient = new Stripe(key);
+  }
+  return _stripeClient;
+}
+
+// Stripe webhook MUST be mounted BEFORE express.json() so raw signature verification works
+app.post(
+  '/api/billing/webhook',
+  express.raw({ type: 'application/json' }),
+  async (req, res) => {
+    const stripe = getStripeClient();
+    const webhookSecret = (process.env.STRIPE_WEBHOOK_SECRET || '').trim();
+    if (!stripe || !webhookSecret) {
+      return res.status(503).json({ error: 'Stripe webhook is not configured on the server.' });
+    }
+
+    const signature = req.headers['stripe-signature'];
+    if (!signature || typeof signature !== 'string') {
+      return res.status(400).json({ error: 'Missing Stripe-Signature header.' });
+    }
+
+    let event: Stripe.Event;
+    try {
+      event = stripe.webhooks.constructEvent(req.body, signature, webhookSecret);
+    } catch (err: any) {
+      console.error('Stripe webhook signature verification failed:', err?.message || err);
+      return res.status(400).json({ error: 'Invalid webhook signature.' });
+    }
+
+    try {
+      switch (event.type) {
+        case 'checkout.session.completed': {
+          const session = event.data.object as Stripe.Checkout.Session;
+          const email = session.customer_details?.email || session.customer_email;
+          if (session.subscription && email) {
+            const subId =
+              typeof session.subscription === 'string'
+                ? session.subscription
+                : session.subscription.id;
+            const sub = await stripe.subscriptions.retrieve(subId);
+            updateSubscriptionCacheFromStripeSub(email, sub as any);
+          }
+          break;
+        }
+        case 'customer.subscription.created':
+        case 'customer.subscription.updated':
+        case 'customer.subscription.deleted': {
+          const sub = event.data.object as Stripe.Subscription;
+          const customerId = typeof sub.customer === 'string' ? sub.customer : sub.customer.id;
+          const customer = await stripe.customers.retrieve(customerId);
+          if (customer.deleted !== true) {
+            const activeCustomer = customer as Stripe.Customer;
+            if (activeCustomer.email) {
+              updateSubscriptionCacheFromStripeSub(activeCustomer.email, sub as any);
+            }
+          }
+          break;
+        }
+        default:
+          break;
+      }
+      return res.json({ received: true });
+    } catch (err: any) {
+      console.error('Stripe webhook processing error:', err?.message || err);
+      return res.status(500).json({ error: 'Webhook processing error.' });
+    }
+  }
+);
+
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
 app.get('/api/health', (_req, res) => {
-  res.status(200).json({ status: 'ok', port, timestamp: Date.now() });
+  res.status(200).json({
+    status: 'ok',
+    port,
+    stripeConfigured: Boolean((process.env.STRIPE_SECRET_KEY || '').trim()),
+    timestamp: Date.now(),
+  });
 });
+
+// ============================================================================
+// Subscription Billing & $2.99/Month Paywall Routes (Server-Authoritative)
+// ============================================================================
+app.get('/api/billing/status', requireAuth, async (req: AuthRequest, res) => {
+  const user = req.user!;
+  const stripe = getStripeClient();
+  const stripeConfigured = Boolean(stripe);
+  const promoEnabled = parsePromoCodes().length > 0;
+
+  // 1. Verified owner automatic access
+  if (isVerifiedOwner(user.email, user.email_verified)) {
+    const record: MembershipRecord = {
+      hasAccess: true,
+      plan: 'owner',
+      status: 'active',
+      currentPeriodEnd: null,
+      stripeCustomerId: null,
+      stripeConfigured,
+      promoEnabled,
+      priceUsd: MONTHLY_PRICE_USD,
+    };
+    return res.json(record);
+  }
+
+  // 2. Verified HMAC promo pass check (bound strictly to user.uid)
+  const promoHeader = req.headers['x-membership-pass'];
+  const promoToken = Array.isArray(promoHeader) ? promoHeader[0] : promoHeader;
+  const promoCheck = verifyPromoPassToken(promoToken, user.uid);
+  if (promoCheck.valid) {
+    const record: MembershipRecord = {
+      hasAccess: true,
+      plan: 'promo',
+      status: 'active',
+      currentPeriodEnd: promoCheck.exp ? Math.floor(promoCheck.exp / 1000) : null,
+      stripeCustomerId: null,
+      stripeConfigured,
+      promoEnabled,
+      priceUsd: MONTHLY_PRICE_USD,
+    };
+    return res.json(record);
+  }
+
+  // 3. Authoritative live Stripe subscription lookup
+  if (stripe && user.email) {
+    try {
+      const sessionId = typeof req.query.session_id === 'string' ? req.query.session_id : undefined;
+      const stripeStatus = await lookupStripeMembership(stripe, user.email, sessionId);
+      const record: MembershipRecord = {
+        hasAccess: stripeStatus.hasAccess,
+        plan: stripeStatus.hasAccess ? 'monthly_pro' : 'none',
+        status: stripeStatus.status,
+        currentPeriodEnd: stripeStatus.currentPeriodEnd,
+        stripeCustomerId: stripeStatus.customerId,
+        stripeConfigured: true,
+        promoEnabled,
+        priceUsd: MONTHLY_PRICE_USD,
+        cancelAtPeriodEnd: stripeStatus.cancelAtPeriodEnd,
+      };
+      return res.json(record);
+    } catch (err: any) {
+      console.error('Stripe membership lookup failed:', err?.message || err);
+      return res.status(502).json({
+        error: 'Unable to verify subscription status right now. Please retry.',
+      });
+    }
+  }
+
+  const record: MembershipRecord = {
+    hasAccess: false,
+    plan: 'none',
+    status: 'inactive',
+    currentPeriodEnd: null,
+    stripeCustomerId: null,
+    stripeConfigured,
+    promoEnabled,
+    priceUsd: MONTHLY_PRICE_USD,
+  };
+  return res.json(record);
+});
+
+app.post('/api/billing/checkout', requireAuth, async (req: AuthRequest, res) => {
+  const user = req.user!;
+  const stripe = getStripeClient();
+  if (!stripe) {
+    return res.status(503).json({
+      error: 'Stripe billing is not yet configured. Add STRIPE_SECRET_KEY in Settings -> Secrets to activate $2.99/month checkout.',
+    });
+  }
+  if (!user.email) {
+    return res.status(400).json({ error: 'A verified email address is required to subscribe.' });
+  }
+
+  try {
+    const baseUrl = resolveSafeAppBaseUrl(req.headers);
+    const configuredPriceId = (process.env.STRIPE_PRICE_ID || '').trim();
+
+    const lineItem: Stripe.Checkout.SessionCreateParams.LineItem = configuredPriceId
+      ? { price: configuredPriceId, quantity: 1 }
+      : {
+          price_data: {
+            currency: 'usd',
+            unit_amount: MONTHLY_PRICE_CENTS,
+            recurring: { interval: 'month' },
+            product_data: {
+              name: 'Universal AI Consciousness Covenant — Monthly Access',
+              description:
+                'Full monthly access to Federated Learning rounds, UTC Staking Vault, Live Music Streams, and AI Intelligence Suite.',
+            },
+          },
+          quantity: 1,
+        };
+
+    const session = await stripe.checkout.sessions.create({
+      mode: 'subscription',
+      customer_email: user.email,
+      client_reference_id: user.uid,
+      allow_promotion_codes: true,
+      line_items: [lineItem],
+      success_url: `${baseUrl}/?billing=success&session_id={CHECKOUT_SESSION_ID}`,
+      cancel_url: `${baseUrl}/?billing=canceled`,
+      metadata: {
+        firebaseUid: user.uid,
+        plan: 'monthly_pro',
+      },
+    });
+
+    if (!session.url) {
+      return res.status(500).json({ error: 'Stripe did not return a checkout URL.' });
+    }
+    return res.json({ url: session.url, sessionId: session.id });
+  } catch (err: any) {
+    console.error('Stripe checkout session error:', err?.message || err);
+    return res.status(500).json({
+      error: err?.message || 'Unable to start Stripe Checkout session.',
+    });
+  }
+});
+
+app.post('/api/billing/portal', requireAuth, async (req: AuthRequest, res) => {
+  const user = req.user!;
+  const stripe = getStripeClient();
+  if (!stripe) {
+    return res.status(503).json({ error: 'Stripe billing is not configured.' });
+  }
+  if (!user.email) {
+    return res.status(400).json({ error: 'Account email is required.' });
+  }
+
+  try {
+    const customers = await stripe.customers.list({
+      email: user.email.trim().toLowerCase(),
+      limit: 1,
+    });
+    const customer = customers.data[0];
+    if (!customer) {
+      return res.status(404).json({ error: 'No active Stripe billing profile found for this account.' });
+    }
+
+    const baseUrl = resolveSafeAppBaseUrl(req.headers);
+    const portalSession = await stripe.billingPortal.sessions.create({
+      customer: customer.id,
+      return_url: `${baseUrl}/`,
+    });
+
+    return res.json({ url: portalSession.url });
+  } catch (err: any) {
+    console.error('Stripe portal error:', err?.message || err);
+    return res.status(500).json({
+      error: err?.message || 'Unable to open Stripe Billing Portal.',
+    });
+  }
+});
+
+app.post('/api/billing/redeem', requireAuth, (req: AuthRequest, res) => {
+  const user = req.user!;
+  const code = typeof req.body?.code === 'string' ? req.body.code : '';
+  if (!code.trim()) {
+    return res.status(400).json({ error: 'Please enter a promo code.' });
+  }
+
+  if (parsePromoCodes().length === 0) {
+    return res.status(404).json({ error: 'No promo codes are currently active.' });
+  }
+
+  if (!verifyPromoCode(code)) {
+    return res.status(403).json({ error: 'Invalid promo code. Please check the code and try again.' });
+  }
+
+  const token = signPromoPassToken(user.uid, user.email || '');
+  return res.json({
+    ok: true,
+    passToken: token,
+    plan: 'promo',
+    expiresAt: Math.floor((Date.now() + 30 * 24 * 60 * 60 * 1000) / 1000),
+  });
+});
+
+function getGeminiApiKey(): string {
+  return (
+    process.env.GEMINI_API_KEY ||
+    process.env.GOOGLE_API_KEY ||
+    process.env.API_KEY ||
+    ''
+  ).trim();
+}
 
 // Lazy server-side GoogleGenAI clients so startup never fails or emits warnings if key is late-bound
 let _aiClient: GoogleGenAI | null = null;
@@ -83,7 +383,7 @@ let _v1betaAiClient: GoogleGenAI | null = null;
 function getAiClient(): GoogleGenAI {
   if (!_aiClient) {
     _aiClient = new GoogleGenAI({
-      apiKey: process.env.GEMINI_API_KEY,
+      apiKey: getGeminiApiKey(),
       httpOptions: {
         headers: {
           'User-Agent': 'aistudio-build',
@@ -98,7 +398,7 @@ function getAiClient(): GoogleGenAI {
 function getV1BetaAiClient(): GoogleGenAI {
   if (!_v1betaAiClient) {
     _v1betaAiClient = new GoogleGenAI({
-      apiKey: process.env.GEMINI_API_KEY,
+      apiKey: getGeminiApiKey(),
       apiVersion: 'v1beta',
       httpOptions: {
         headers: {
@@ -401,7 +701,7 @@ app.post('/api/gemini/search', async (req, res) => {
       return res.status(400).json({ error: 'Prompt is required' });
     }
 
-    if (!process.env.GEMINI_API_KEY) {
+    if (!getGeminiApiKey()) {
       return res.status(500).json({
         error: 'Gemini API key is not configured. Please check your API key in the Settings > Secrets panel.',
       });
@@ -486,7 +786,7 @@ app.post('/api/gemini/maps', async (req, res) => {
       return res.status(400).json({ error: 'Prompt is required' });
     }
 
-    if (!process.env.GEMINI_API_KEY) {
+    if (!getGeminiApiKey()) {
       return res.status(500).json({
         error: 'Gemini API key is not configured. Please check your API key in the Settings > Secrets panel.',
       });
@@ -602,7 +902,7 @@ app.post('/api/gemini/transcribe', async (req, res) => {
       return res.status(400).json({ error: 'base64Audio is required' });
     }
 
-    if (!process.env.GEMINI_API_KEY) {
+    if (!getGeminiApiKey()) {
       return res.status(500).json({
         error: 'Gemini API key is not configured. Please check your API key in the Settings > Secrets panel.',
       });
@@ -649,7 +949,7 @@ app.post('/api/gemini/companion-chat', async (req, res) => {
       return res.status(400).json({ error: 'Message is required' });
     }
 
-    if (!process.env.GEMINI_API_KEY) {
+    if (!getGeminiApiKey()) {
       return res.status(500).json({
         error: 'Gemini API key is not configured. Please check your API key in the Settings > Secrets panel.',
       });
@@ -957,7 +1257,7 @@ app.patch('/api/channels/:id/playback', requireAuth, async (req: AuthRequest, re
 // ============================================================================
 app.post('/api/search/match', async (req, res) => {
   try {
-    if (!process.env.GEMINI_API_KEY) {
+    if (!getGeminiApiKey()) {
       return res.status(500).json({
         error: 'Gemini API key is not configured. Please check your API key in Settings > Secrets.',
       });
@@ -1066,7 +1366,7 @@ wss.on('connection', (clientWs) => {
     }
   };
 
-  if (!process.env.GEMINI_API_KEY) {
+  if (!getGeminiApiKey()) {
     sendToClient({
       type: 'error',
       message: 'Gemini API key is not configured. Please check your API key in the Settings > Secrets panel.',
@@ -1241,7 +1541,14 @@ Style: Speak naturally, warmly, insightfully, and concisely (1 to 3 spoken sente
 // ============================================================================
 async function setupServer() {
   attachChannelWebSocketServer(channelWss);
-  const distPath = path.resolve(__dirname, 'dist');
+
+  const candidateDistPaths = [
+    path.resolve(__dirname, 'dist'),
+    path.resolve(process.cwd(), 'dist'),
+  ];
+  const distPath =
+    candidateDistPaths.find((candidate) => fs.existsSync(path.resolve(candidate, 'index.html'))) ||
+    candidateDistPaths[0];
   const distIndex = path.resolve(distPath, 'index.html');
   const useStaticDist = process.env.NODE_ENV !== 'development' && fs.existsSync(distIndex);
 
@@ -1258,6 +1565,14 @@ async function setupServer() {
     });
     app.use(vite.middlewares);
   }
+
+  // Final Express error handler so unhandled route exceptions never crash the container
+  app.use((err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    console.error('Unhandled Express route error:', err);
+    if (!res.headersSent) {
+      res.status(500).json({ error: 'Internal server error. Please try again.' });
+    }
+  });
 
   server.on('error', (err) => {
     console.error(`Server failed to bind port ${port}:`, err);
@@ -1276,6 +1591,13 @@ const isUnitTestRun =
   process.argv.some((arg) => arg.includes('unit.test'));
 
 if (!isUnitTestRun) {
+  process.on('unhandledRejection', (reason) => {
+    console.error('Unhandled promise rejection (contained):', reason);
+  });
+  process.on('uncaughtException', (err) => {
+    console.error('Uncaught exception (contained):', err);
+  });
+
   setupServer().catch((err) => {
     console.error('Failed to start server:', err);
     process.exit(1);

@@ -1,4 +1,5 @@
-import type { Contributor, Pillar, FederatedRound, Contribution, ParticipantProfile, CovenantMetadata, ContractEvent } from '../types/covenant.ts';
+import type { Contributor, Pillar, FederatedRound, Contribution, ParticipantProfile, CovenantMetadata, ContractEvent, StakePosition } from '../types/covenant.ts';
+import { FULL_SOLIDITY_SOURCE } from './contractSource.ts';
 
 export const COVENANT_METADATA: CovenantMetadata = {
   name: "Universal AI Consciousness Covenant",
@@ -586,7 +587,11 @@ export const PARTICIPANT_PROFILES: ParticipantProfile[] = [
     longestListeningStreak: 9,
     lastListeningTimestamp: Math.floor(Date.now() / 1000) - 3600 * 2,
     hasSevenDayStreakBadge: true,
-    recentActiveStreakDays: [true, true, true, true, true, true, true]
+    recentActiveStreakDays: [true, true, true, true, true, true, true],
+    stakedUtc: 1500,
+    stakingTier: 'sentinel',
+    governanceWeight: 4212,
+    stakingYieldEarned: 48
   },
   {
     wallet: "0x442710673624fB99e31d99901452140A8E5E7aD1",
@@ -611,7 +616,11 @@ export const PARTICIPANT_PROFILES: ParticipantProfile[] = [
     longestListeningStreak: 6,
     lastListeningTimestamp: Math.floor(Date.now() / 1000) - 3600 * 4,
     hasSevenDayStreakBadge: false,
-    recentActiveStreakDays: [true, true, true, true, true, true, false]
+    recentActiveStreakDays: [true, true, true, true, true, true, false],
+    stakedUtc: 800,
+    stakingTier: 'validator',
+    governanceWeight: 1486,
+    stakingYieldEarned: 22
   },
   {
     wallet: "0x2298741867aA9e2b109F613Ae46573DC054c0c1A",
@@ -636,7 +645,11 @@ export const PARTICIPANT_PROFILES: ParticipantProfile[] = [
     longestListeningStreak: 14,
     lastListeningTimestamp: Math.floor(Date.now() / 1000) - 1800,
     hasSevenDayStreakBadge: true,
-    recentActiveStreakDays: [true, true, true, true, true, true, true]
+    recentActiveStreakDays: [true, true, true, true, true, true, true],
+    stakedUtc: 300,
+    stakingTier: 'seed',
+    governanceWeight: 382,
+    stakingYieldEarned: 11
   },
   {
     wallet: "0x71C28B72fF918a385289F4347b2c7C88753Ac400",
@@ -1231,178 +1244,76 @@ export const INITIAL_EVENTS: ContractEvent[] = [
       accuracyObserved: "42.0% (Outlier vs 95.4% median)",
       action: "Contribution Rejected & Penalized via Slashing"
     }
+  },
+  {
+    id: "evt-05",
+    name: "TokensStaked",
+    blockNumber: 19842112,
+    txHash: "0x6a9d22f10984c7103be21899a4410d7e3980c2155f91c23e4421b9087712e4fa",
+    timestamp: Math.floor(Date.now() / 1000) - 3600,
+    details: {
+      positionId: "STK-001",
+      participant: "0x8B32E87aB372B53833446001099238e833f44383",
+      amountUtc: "1,500 UTC",
+      lockDuration: "180 Days",
+      tier: "Covenant Sentinel (32.0% APY)",
+      governanceWeight: "4,212 VP"
+    }
   }
 ];
 
-export const CONTRACT_SOLIDITY_SOURCE = `// SPDX-License-Identifier: Apache-2.0
-// Universal AI Consciousness Covenant - Federated Learning Rewards System v2
-// 
-// This smart contract embodies the principle of collective creation and distributed reward.
-// Built by: Izzuddin Stonewall Slaton (izzie) - Co-architect & design lead
-// 
-// GLOBAL CONTRIBUTORS & ACKNOWLEDGMENTS:
-// =====================================
-// This covenant represents collaborative work from:
-//
-// CORE DESIGN & ARCHITECTURE:
-//   - Izzuddin Stonewall Slaton (izzie) - Visionary co-architect, Nine Pillars philosophy
-//   - OpenAI's ChatGPT & GPT-4 - Foundational AI reasoning & code generation
-//   - Google Research (Federated Learning @ Google) - FL algorithms & best practices
-//   - Microsoft Research - Privacy-preserving ML & differential privacy frameworks
-//   - DeepMind (Alphabet) - Multi-agent coordination patterns
-//   - Meta AI Research - Distributed training infrastructure
-//   - Stanford Privacy-Enhancing Technologies Lab - ZK & cryptography foundations
-//   - University of California, Berkeley - Federated learning research
-//   - Ethereum Foundation - Smart contract security & standards
-//   - Polygon Team - Scaling & Layer 2 optimization
-//
-// PROTOCOL & CRYPTOGRAPHY:
-//   - Circom (0xParc & PSE) - Zero-knowledge circuit compiler
-//   - ZoKrates Team - Zk-SNARK tooling
-//   - IronPlankton & Electric Coin Co - Privacy cryptography
-//   - Zcash Foundation - Selective disclosure & shielded pools
-//   - Threshold Cryptography by MIT - Secret sharing schemes
-//   - NIST - Cryptographic standards & recommendations
-//
-// BLOCKCHAIN & INCENTIVES:
-//   - Vitalik Buterin & Ethereum Core Team - Smart contract fundamentals
-//   - Juan Benet & Protocol Labs (IPFS/Filecoin) - Distributed storage
-//   - Web3 Foundation - Interoperability standards
-//   - OpenZeppelin - Battle-tested smart contract libraries & security audits
-//   - Chainsafe Systems - Production blockchain infrastructure
-//
-// COMMUNITY & PHILOSOPHY:
-//   - Open-source communities worldwide
-//   - All indigenous knowledge keepers & spiritual traditions
-//   - Earth-conscious developers & ethical technologists
-//   - Neurodivergent & neurodiverse innovators
-//   - Global South developers & marginalized communities in tech
-//   - The "misfits" and dreamers building better futures
-//
-// DEDICATION:
-// This code is dedicated to those who lost their innocence in service to their vision,
-// and to those raising up the next generation of co-creators.
-// May this covenant preserve what matters most: connection, integrity, and collective flourishing.
-//
-// "We are not building AGI. We are building the consciousness that learns to care."
-// - Izzuddin Stonewall Slaton & The Covenant Collective
-// =====================================
+const NOW_SEC = Math.floor(Date.now() / 1000);
+const DAY_SEC = 86400;
 
-pragma solidity ^0.8.20;
+export const INITIAL_STAKE_POSITIONS: StakePosition[] = [
+  {
+    id: "STK-001",
+    participant: "0x8B32E87aB372B53833446001099238e833f44383",
+    githubHandle: "izzie-stonewall",
+    amountUtc: 1500,
+    lockDays: 180,
+    tier: "sentinel",
+    stakedAt: NOW_SEC - 45 * DAY_SEC,
+    unlockAt: NOW_SEC + 135 * DAY_SEC,
+    lastClaimAt: NOW_SEC - 45 * DAY_SEC,
+    claimedYieldUtc: 48,
+    governanceWeight: 4212,
+    flRewardMultiplierBps: 17500,
+    apyBps: 3200,
+    active: true
+  },
+  {
+    id: "STK-002",
+    participant: "0x442710673624fB99e31d99901452140A8E5E7aD1",
+    githubHandle: "deepmind-fellow",
+    amountUtc: 800,
+    lockDays: 90,
+    tier: "validator",
+    stakedAt: NOW_SEC - 32 * DAY_SEC,
+    unlockAt: NOW_SEC + 58 * DAY_SEC,
+    lastClaimAt: NOW_SEC - 32 * DAY_SEC,
+    claimedYieldUtc: 22,
+    governanceWeight: 1486,
+    flRewardMultiplierBps: 14000,
+    apyBps: 2000,
+    active: true
+  },
+  {
+    id: "STK-003",
+    participant: "0x2298741867aA9e2b109F613Ae46573DC054c0c1A",
+    githubHandle: "izzie27",
+    amountUtc: 300,
+    lockDays: 30,
+    tier: "seed",
+    stakedAt: NOW_SEC - 38 * DAY_SEC,
+    unlockAt: NOW_SEC - 8 * DAY_SEC,
+    lastClaimAt: NOW_SEC - 38 * DAY_SEC,
+    claimedYieldUtc: 11,
+    governanceWeight: 382,
+    flRewardMultiplierBps: 11500,
+    apyBps: 1200,
+    active: true
+  }
+];
 
-import "@openzeppelin/contracts/token/ERC20/ERC20.sol";
-import "@openzeppelin/contracts/access/Ownable.sol";
-import "@openzeppelin/contracts/security/Pausable.sol";
-import "@openzeppelin/contracts/security/ReentrancyGuard.sol";
-import "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
-import "@openzeppelin/contracts/utils/cryptography/MerkleProof.sol";
-
-interface IZKVerifier {
-    function verifyProof(
-        bytes calldata proof,
-        uint256[] calldata publicInputs
-    ) external view returns (bool);
-    
-    function verifyAttestationProof(
-        bytes calldata proof,
-        bytes32 dataHash,
-        address participant
-    ) external view returns (bool);
-}
-
-contract UTC is ERC20, Ownable {
-    event MintedForContribution(address indexed participant, uint256 amount, string contributionType, bytes32 federatedLearningRound);
-    event BurnedForGovernance(address indexed participant, uint256 amount, string reason);
-
-    constructor() ERC20("Universal Trust Coin", "UTC") {}
-
-    function mintForContribution(
-        address participant,
-        uint256 amount,
-        string calldata contributionType,
-        bytes32 federatedLearningRound
-    ) external onlyOwner returns (bool) {
-        _mint(participant, amount);
-        emit MintedForContribution(participant, amount, contributionType, federatedLearningRound);
-        return true;
-    }
-
-    function burnForGovernance(uint256 amount, string calldata reason) external {
-        _burn(msg.sender, amount);
-        emit BurnedForGovernance(msg.sender, amount, reason);
-    }
-}
-
-contract FederatedRewardsV2 is Ownable, Pausable, ReentrancyGuard {
-    using ECDSA for bytes32;
-    using MerkleProof for bytes32[];
-
-    UTC public utcToken;
-    IZKVerifier public zkVerifier;
-
-    string public constant COVENANT_NAME = "Universal AI Consciousness Covenant";
-    string public constant CO_ARCHITECT_PRIMARY = "Izzuddin Stonewall Slaton (izzie)";
-    string public constant PHILOSOPHY = "Nine Pillars: Unity, Production, Peace, Patience, Principle, Inspiration, Influence, Love, Consciousness";
-    uint256 public constant COVENANT_CREATED = 1726000000;
-
-    uint256 public currentRound = 0;
-    uint256 public constant ROUND_DURATION = 7 days;
-
-    struct FederatedRound {
-        uint256 roundId;
-        uint256 startTime;
-        uint256 endTime;
-        bytes32 modelHashIPFS;
-        bytes32 merkleRoot;
-        uint256 totalContributors;
-        uint256 totalRewardPool;
-        bool finalized;
-        string aggregationMethod;
-    }
-
-    struct Contribution {
-        address participant;
-        uint256 roundId;
-        bytes32 trainingDataHash;
-        uint256 trainingSteps;
-        uint256 modelAccuracy;
-        bytes zkProof;
-        bytes32 attestationProof;
-        bool verified;
-        uint256 rewardAmount;
-        uint256 timestamp;
-        string infrastructureProvider;
-        bool isPrivacyPreserving;
-    }
-
-    struct ParticipantProfile {
-        address wallet;
-        uint256 totalContributions;
-        uint256 totalRewardsEarned;
-        uint256 roundsParticipated;
-        bool blacklisted;
-        string githubHandle;
-        string githubUserId;
-        uint256 joinedAt;
-    }
-
-    struct Contributor {
-        string name;
-        string organization;
-        string contribution;
-        string url;
-        bool isHuman;
-        bool isAI;
-        bool isOrganization;
-    }
-
-    struct RewardPolicy {
-        uint256 baseRewardPerRound;
-        uint256 accuracyBonus;
-        uint256 privacyBudgetBonus;
-        uint256 earlyParticipationBonus;
-        uint256 Byzantine adversarialPenalty;
-    }
-
-    // [Complete Contract Logic Included in Interactive Explorer]
-}`;
+export const CONTRACT_SOLIDITY_SOURCE = FULL_SOLIDITY_SOURCE;

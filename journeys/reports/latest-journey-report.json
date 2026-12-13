@@ -1,7 +1,7 @@
 {
   "service": "applet",
-  "executedAt": "2026-12-11T20:29:04.370Z",
-  "traceId": "25dbcab2aa0e1a03e066fa885024b805",
+  "executedAt": "2026-12-12T00:28:32.006Z",
+  "traceId": "310ae94a87985dc7c15db93b33d333f0",
   "passed": true,
   "failedSteps": 0,
   "journeys": [
@@ -64,7 +64,7 @@
           "text": "Start and finalize an OpenTelemetry W3C Trace Context span and export OTLP resourceSpans payload.",
           "ok": true,
           "result": {
-            "traceparent": "00-25dbcab2aa0e1a03e066fa885024b805-fc33c243507e8c71-01"
+            "traceparent": "00-310ae94a87985dc7c15db93b33d333f0-362f2ea1c94f9bc2-01"
           }
         },
         {
@@ -143,12 +143,12 @@
             },
             "spans": [
               {
-                "traceId": "25dbcab2aa0e1a03e066fa885024b805",
-                "spanId": "60c780718c26e22f",
+                "traceId": "310ae94a87985dc7c15db93b33d333f0",
+                "spanId": "bb57a197745f10f1",
                 "name": "journey.FederatedRewardsPortalJourney.verify-html-entry",
                 "kind": 1,
-                "startTimeUnixNano": "1797020944276000000",
-                "endTimeUnixNano": "1797020944277000000",
+                "startTimeUnixNano": "1797035311993000000",
+                "endTimeUnixNano": "1797035311994000000",
                 "attributes": [
                   {
                     "key": "journey.name",
@@ -174,12 +174,12 @@
                 }
               },
               {
-                "traceId": "25dbcab2aa0e1a03e066fa885024b805",
-                "spanId": "0ca096a563fe385d",
+                "traceId": "310ae94a87985dc7c15db93b33d333f0",
+                "spanId": "db8afc80563fcbcf",
                 "name": "journey.FederatedRewardsPortalJourney.verify-origin-trial",
                 "kind": 1,
-                "startTimeUnixNano": "1797020944277000000",
-                "endTimeUnixNano": "1797020944277000000",
+                "startTimeUnixNano": "1797035311994000000",
+                "endTimeUnixNano": "1797035311994000000",
                 "attributes": [
                   {
                     "key": "journey.name",
@@ -205,12 +205,12 @@
                 }
               },
               {
-                "traceId": "25dbcab2aa0e1a03e066fa885024b805",
-                "spanId": "d39a9e1289ab7623",
+                "traceId": "310ae94a87985dc7c15db93b33d333f0",
+                "spanId": "ab14db8fb11fc6b7",
                 "name": "journey.FederatedRewardsPortalJourney.verify-otel-wiring",
                 "kind": 1,
-                "startTimeUnixNano": "1797020944277000000",
-                "endTimeUnixNano": "1797020944278000000",
+                "startTimeUnixNano": "1797035311994000000",
+                "endTimeUnixNano": "1797035311994000000",
                 "attributes": [
                   {
                     "key": "journey.name",
@@ -236,12 +236,12 @@
                 }
               },
               {
-                "traceId": "25dbcab2aa0e1a03e066fa885024b805",
-                "spanId": "7ec15def33362860",
+                "traceId": "310ae94a87985dc7c15db93b33d333f0",
+                "spanId": "9a7cc5e9457057d9",
                 "name": "journey.FederatedRewardsPortalJourney.verify-tf-wiring",
                 "kind": 1,
-                "startTimeUnixNano": "1797020944278000000",
-                "endTimeUnixNano": "1797020944278000000",
+                "startTimeUnixNano": "1797035311995000000",
+                "endTimeUnixNano": "1797035311995000000",
                 "attributes": [
                   {
                     "key": "journey.name",
@@ -267,12 +267,12 @@
                 }
               },
               {
-                "traceId": "25dbcab2aa0e1a03e066fa885024b805",
-                "spanId": "7d659cf979c19169",
+                "traceId": "310ae94a87985dc7c15db93b33d333f0",
+                "spanId": "193efea5a18cca5f",
                 "name": "journey.FederatedRewardsPortalJourney.verify-terraform-stack",
                 "kind": 1,
-                "startTimeUnixNano": "1797020944278000000",
-                "endTimeUnixNano": "1797020944278000000",
+                "startTimeUnixNano": "1797035311995000000",
+                "endTimeUnixNano": "1797035311995000000",
                 "attributes": [
                   {
                     "key": "journey.name",
@@ -298,12 +298,12 @@
                 }
               },
               {
-                "traceId": "25dbcab2aa0e1a03e066fa885024b805",
-                "spanId": "5957e656b6ee4759",
+                "traceId": "310ae94a87985dc7c15db93b33d333f0",
+                "spanId": "f92f7312572efa9a",
                 "name": "journey.TelemetryTensorFlowAndTerraformJourney.run-otel-trace",
                 "kind": 1,
-                "startTimeUnixNano": "1797020944278000000",
-                "endTimeUnixNano": "1797020944278000000",
+                "startTimeUnixNano": "1797035311995000000",
+                "endTimeUnixNano": "1797035311995000000",
                 "attributes": [
                   {
                     "key": "journey.name",
@@ -329,12 +329,12 @@
                 }
               },
               {
-                "traceId": "25dbcab2aa0e1a03e066fa885024b805",
-                "spanId": "e5c55684302a08a6",
+                "traceId": "310ae94a87985dc7c15db93b33d333f0",
+                "spanId": "8a8cc755aaf2c164",
                 "name": "journey.TelemetryTensorFlowAndTerraformJourney.run-tf-optimal-inference",
                 "kind": 1,
-                "startTimeUnixNano": "1797020944278000000",
-                "endTimeUnixNano": "1797020944278000000",
+                "startTimeUnixNano": "1797035311995000000",
+                "endTimeUnixNano": "1797035311995000000",
                 "attributes": [
                   {
                     "key": "journey.name",
@@ -360,12 +360,12 @@
                 }
               },
               {
-                "traceId": "25dbcab2aa0e1a03e066fa885024b805",
-                "spanId": "c32f22df206346e5",
+                "traceId": "310ae94a87985dc7c15db93b33d333f0",
+                "spanId": "6808937ea0945b1d",
                 "name": "journey.TelemetryTensorFlowAndTerraformJourney.run-tf-anomaly-inference",
                 "kind": 1,
-                "startTimeUnixNano": "1797020944278000000",
-                "endTimeUnixNano": "1797020944278000000",
+                "startTimeUnixNano": "1797035311995000000",
+                "endTimeUnixNano": "1797035311995000000",
                 "attributes": [
                   {
                     "key": "journey.name",
@@ -391,12 +391,12 @@
                 }
               },
               {
-                "traceId": "25dbcab2aa0e1a03e066fa885024b805",
-                "spanId": "fa1bd0bda9b57599",
+                "traceId": "310ae94a87985dc7c15db93b33d333f0",
+                "spanId": "ee166a269ba3e07b",
                 "name": "journey.TelemetryTensorFlowAndTerraformJourney.run-terraform-check",
                 "kind": 1,
-                "startTimeUnixNano": "1797020944278000000",
-                "endTimeUnixNano": "1797020944370000000",
+                "startTimeUnixNano": "1797035311997000000",
+                "endTimeUnixNano": "1797035312006000000",
                 "attributes": [
                   {
                     "key": "journey.name",

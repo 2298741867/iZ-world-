@@ -68,6 +68,37 @@ export interface Contribution {
   rewardWeightBps?: number;       // Composite dynamic reward weight
 }
 
+export type StakingTierId = 'none' | 'seed' | 'validator' | 'sentinel' | 'archon';
+
+export interface StakingTierConfig {
+  id: Exclude<StakingTierId, 'none'>;
+  tierIndex: 1 | 2 | 3 | 4;
+  name: string;
+  minStakeUtc: number;
+  minLockDays: 30 | 90 | 180 | 365;
+  apyBps: number;
+  flRewardMultiplierBps: number;
+  governanceMultiplierBps: number;
+  description: string;
+}
+
+export interface StakePosition {
+  id: string;
+  participant: string;
+  githubHandle: string;
+  amountUtc: number;
+  lockDays: 30 | 90 | 180 | 365;
+  tier: Exclude<StakingTierId, 'none'>;
+  stakedAt: number;
+  unlockAt: number;
+  lastClaimAt: number;
+  claimedYieldUtc: number;
+  governanceWeight: number;
+  flRewardMultiplierBps: number;
+  apyBps: number;
+  active: boolean;
+}
+
 export interface ParticipantProfile {
   wallet: string;
   totalContributions: number;
@@ -95,6 +126,11 @@ export interface ParticipantProfile {
   lastListeningTimestamp?: number;     // Timestamp of last verified stream session
   hasSevenDayStreakBadge?: boolean;    // Badge unlocked when reaching a 7-day active listening streak
   recentActiveStreakDays?: boolean[];  // Boolean flags for 7-day streak progress [Day 1..Day 7]
+  // Staking & Governance metrics:
+  stakedUtc?: number;                  // UTC currently locked in staking vault
+  stakingTier?: StakingTierId;         // Highest active staking tier
+  governanceWeight?: number;           // Effective on-chain voting power from active stakes
+  stakingYieldEarned?: number;         // Cumulative UTC yield claimed from staking
 }
 
 export type MusicPlatform = 'spotify' | 'youtube_music';

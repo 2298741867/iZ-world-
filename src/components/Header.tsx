@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
-import { Shield, Sparkles, Cpu, Award, BookOpen, Users, Terminal, Check, Copy, ExternalLink, Store, Music, Radio, LogIn, LogOut } from 'lucide-react';
+import { Shield, Sparkles, Cpu, Award, BookOpen, Users, Terminal, Check, Copy, ExternalLink, Store, Music, Radio, LogIn, LogOut, CreditCard, Eye } from 'lucide-react';
 import { COVENANT_METADATA } from '../data/covenantData';
 import { useAiAgent } from '../context/AiAgentContext';
 import { useAuth } from '../context/AuthContext';
+import { useMembership } from '../context/MembershipContext';
 import { CreditMonitor } from './CreditMonitor';
 
 interface HeaderProps {
@@ -23,8 +24,24 @@ export const Header: React.FC<HeaderProps> = ({
   totalEventsCount,
 }) => {
   const [copiedContract, setCopiedContract] = useState(false);
+  const [portalUrl, setPortalUrl] = useState<string | null>(null);
+  const [portalBusy, setPortalBusy] = useState(false);
   const { isVoiceConnected } = useAiAgent();
   const { firebaseUser, dbUser, signIn, signOutUser } = useAuth();
+  const { membership, openBillingPortal, setPreviewPaywall } = useMembership();
+
+  const handleOpenBillingPortal = async () => {
+    setPortalBusy(true);
+    const res = await openBillingPortal();
+    setPortalBusy(false);
+    if (res.url) {
+      if (typeof window !== 'undefined' && window.self === window.top) {
+        window.location.assign(res.url);
+      } else {
+        setPortalUrl(res.url);
+      }
+    }
+  };
 
   const copyAddress = (addr: string) => {
     navigator.clipboard.writeText(addr);
@@ -86,6 +103,50 @@ export const Header: React.FC<HeaderProps> = ({
               <span className="text-slate-200 truncate max-w-[140px]">
                 {dbUser?.displayName || firebaseUser.displayName || firebaseUser.email?.split('@')[0]}
               </span>
+              {membership?.plan === 'owner' && (
+                <>
+                  <span className="text-amber-300 text-[11px]">Owner</span>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewPaywall(true)}
+                    className="text-slate-400 hover:text-amber-300 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    title="Preview $2.99/mo Paywall Gate"
+                  >
+                    <Eye className="w-3 h-3" />
+                    <span className="hidden xl:inline">Paywall</span>
+                  </button>
+                </>
+              )}
+              {membership?.plan === 'monthly_pro' && (
+                <>
+                  <span className="text-emerald-400 text-[11px]">Pro $2.99/mo</span>
+                  {portalUrl ? (
+                    <a
+                      href={portalUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-amber-300 hover:text-amber-200 inline-flex items-center gap-1 whitespace-nowrap"
+                    >
+                      <span>Open Portal</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={portalBusy}
+                      onClick={handleOpenBillingPortal}
+                      className="text-slate-300 hover:text-white flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                      title="Manage Stripe Subscription"
+                    >
+                      <CreditCard className="w-3 h-3" />
+                      <span className="hidden xl:inline">{portalBusy ? 'Loading...' : 'Billing'}</span>
+                    </button>
+                  )}
+                </>
+              )}
+              {membership?.plan === 'promo' && (
+                <span className="text-indigo-300 text-[11px]">Promo Pass</span>
+              )}
               {dbUser && (
                 <span className="text-emerald-400 tabular-nums font-semibold">
                   {dbUser.utcBalance.toFixed(2)} UTC

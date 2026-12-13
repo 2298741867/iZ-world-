@@ -18,6 +18,33 @@ import {
   sanitizeMusicEmbedUrl,
 } from '../src/lib/channelRuntime.ts';
 import { cosineSimilarity } from '../src/lib/semanticMatch.ts';
+import {
+  EARLY_UNLOCK_PENALTY_BPS,
+  SECONDS_PER_DAY,
+  calculateAccruedYield,
+  calculateEarlyUnlockPenalty,
+  calculateGovernanceWeight,
+  calculateProjectedYield,
+  getParticipantStakingSummary,
+  resolveStakingTier,
+  summarizeStakingPool,
+} from '../src/lib/stakingEngine.ts';
+import { FULL_SOLIDITY_SOURCE } from '../src/data/contractSource.ts';
+import {
+  MONTHLY_PRICE_CENTS,
+  MONTHLY_PRICE_USD,
+  OWNER_EMAIL,
+  PROMO_PASS_DURATION_MS,
+  isActiveSubscriptionStatus,
+  isVerifiedOwner,
+  normalizeStripeSubscriptionStatus,
+  resolveSafeAppBaseUrl,
+  signPromoPassToken,
+  subscriptionCache,
+  updateSubscriptionCacheFromStripeSub,
+  verifyPromoCode,
+  verifyPromoPassToken,
+} from '../src/lib/billingEngine.ts';
 
 describe('iZ-world- server security & Gemini error helpers', () => {
   it('timingSafeMatch compares secrets accurately across lengths', () => {
@@ -166,3 +193,165 @@ describe('iZ-world- ML & OpenTelemetry modules', () => {
     assert.equal(otel.toOtlpPayload().resourceSpans[0].scopeSpans[0].spans.length, 1);
   });
 });
+
+describe('iZ-world- Staking & Tier-Based Reward System', () => {
+  it('resolves staking tiers accurately based on both stake amount and lock duration', () => {
+    assert.equal(resolveStakingTier(99, 365), null);
+    assert.equal(resolveStakingTier(500, 15), null);
+    assert.equal(resolveStakingTier(100, 30)?.id, 'seed');
+    // High amount with short lock stays in lower tier
+    assert.equal(resolveStakingTier(5000, 30)?.id, 'seed');
+    assert.equal(resolveStakingTier(500, 90)?.id, 'validator');
+    assert.equal(resolveStakingTier(1250, 180)?.id, 'sentinel');
+    assert.equal(resolveStakingTier(2500, 365)?.id, 'archon');
+  });
+
+  it('computes deterministic governance weight and projected staking yields', () => {
+    const seed = resolveStakingTier(100, 30);
+    const archon = resolveStakingTier(2500, 365);
+
+    assert.equal(calculateGovernanceWeight(100, 30, seed), 127);
+    assert.equal(calculateGovernanceWeight(2500, 365, archon), 12500);
+
+    const archonYield = calculateProjectedYield(2500, 365, archon!.apyBps);
+    assert.equal(archonYield.annualYieldUtc, 1200);
+    assert.equal(archonYield.termYieldUtc, 1200);
+  });
+
+  it('calculates accrued yield and enforces 15% early-unlock slash vs 0% matured unstake', () => {
+    const now = 1_800_000_000;
+    const lockedPos = {
+      id: 'STK-TEST-1',
+      participant: '0xabc',
+      githubHandle: 'tester',
+      amountUtc: 1000,
+      lockDays: 90 as const,
+      tier: 'validator' as const,
+      stakedAt: now - 30 * SECONDS_PER_DAY,
+      unlockAt: now + 60 * SECONDS_PER_DAY,
+      lastClaimAt: now - 30 * SECONDS_PER_DAY,
+      claimedYieldUtc: 0,
+      governanceWeight: 1857,
+      flRewardMultiplierBps: 14000,
+      apyBps: 2000,
+      active: true,
+    };
+
+    const accrued = calculateAccruedYield(lockedPos, now);
+    assert.ok(accrued > 16.4 && accrued < 16.5);
+
+    const earlySettlement = calculateEarlyUnlockPenalty(lockedPos, now);
+    assert.equal(earlySettlement.isEarly, true);
+    assert.equal(earlySettlement.slashUtc, Math.floor((1000 * EARLY_UNLOCK_PENALTY_BPS) / 10000));
+    assert.equal(earlySettlement.returnedPrincipalUtc, 850);
+    assert.equal(earlySettlement.paidYieldUtc, 0);
+    assert.equal(earlySettlement.forfeitedYieldUtc, accrued);
+
+    const maturedSettlement = calculateEarlyUnlockPenalty(lockedPos, lockedPos.unlockAt + 10);
+    assert.equal(maturedSettlement.isEarly, false);
+    assert.equal(maturedSettlement.slashUtc, 0);
+    assert.equal(maturedSettlement.returnedPrincipalUtc, 1000);
+    assert.ok(maturedSettlement.paidYieldUtc > 49.3);
+
+    const pool = summarizeStakingPool([lockedPos], now);
+    assert.equal(pool.totalStakedUtc, 1000);
+    assert.equal(pool.totalGovernanceWeight, 1857);
+
+    const userSummary = getParticipantStakingSummary([lockedPos], '0xABC');
+    assert.equal(userSummary.highestTier, 'validator');
+    assert.equal(userSummary.flRewardMultiplierBps, 14000);
+  });
+
+  it('includes tiered staking and governance vault methods in Solidity contract source', () => {
+    assert.match(FULL_SOLIDITY_SOURCE, /enum StakingTier/);
+    assert.match(FULL_SOLIDITY_SOURCE, /function stakeTokens\(/);
+    assert.match(FULL_SOLIDITY_SOURCE, /function extendStakeLock\(/);
+    assert.match(FULL_SOLIDITY_SOURCE, /function claimStakingYield\(/);
+    assert.match(FULL_SOLIDITY_SOURCE, /function unstakeTokens\(/);
+    assert.match(FULL_SOLIDITY_SOURCE, /function getGovernanceWeight\(/);
+    assert.match(FULL_SOLIDITY_SOURCE, /function lockForStaking\(/);
+  });
+});
+
+describe('iZ-world- Membership Billing & Paywall Engine ($2.99/mo)', () => {
+  it('enforces verified owner bypass strictly on verified owner email', () => {
+    assert.equal(MONTHLY_PRICE_CENTS, 299);
+    assert.equal(MONTHLY_PRICE_USD, 2.99);
+    assert.equal(isVerifiedOwner(OWNER_EMAIL, true), true);
+    assert.equal(isVerifiedOwner(OWNER_EMAIL.toUpperCase(), true), true);
+    assert.equal(isVerifiedOwner(OWNER_EMAIL, false), false);
+    assert.equal(isVerifiedOwner(OWNER_EMAIL, undefined), false);
+    assert.equal(isVerifiedOwner('attacker@example.com', true), false);
+    assert.equal(isVerifiedOwner(null, true), false);
+  });
+
+  it('verifies promo codes case-insensitively and rejects invalid or short codes', () => {
+    const codes = 'FOUNDER2026, vip-access , AB';
+    assert.equal(verifyPromoCode('founder2026', codes), true);
+    assert.equal(verifyPromoCode('  VIP-ACCESS ', codes), true);
+    assert.equal(verifyPromoCode('AB', codes), false);
+    assert.equal(verifyPromoCode('WRONG-CODE', codes), false);
+    assert.equal(verifyPromoCode('FOUNDER2026', ''), false);
+  });
+
+  it('signs and verifies UID-bound HMAC promo pass tokens and rejects tampering or expiry', () => {
+    const now = 1_800_000_000_000;
+    const token = signPromoPassToken('uid-alice', 'alice@example.com', now);
+
+    const ok = verifyPromoPassToken(token, 'uid-alice', now + 1000);
+    assert.equal(ok.valid, true);
+    assert.equal(ok.exp, now + PROMO_PASS_DURATION_MS);
+
+    // Wrong UID rejected
+    assert.equal(verifyPromoPassToken(token, 'uid-bob', now + 1000).valid, false);
+
+    // Expired token rejected
+    assert.equal(verifyPromoPassToken(token, 'uid-alice', now + PROMO_PASS_DURATION_MS + 1).valid, false);
+
+    // Tampered token rejected
+    const tampered = `${token.slice(0, -3)}xyz`;
+    assert.equal(verifyPromoPassToken(tampered, 'uid-alice', now + 1000).valid, false);
+  });
+
+  it('derives safe redirect URLs and blocks spoofed origins or dangerous schemes', () => {
+    assert.equal(
+      resolveSafeAppBaseUrl(
+        { origin: 'https://evil.example', host: 'app.example' },
+        'https://federated-ai-rewards-covenant.ai.studio'
+      ),
+      'https://federated-ai-rewards-covenant.ai.studio'
+    );
+    assert.equal(
+      resolveSafeAppBaseUrl({ origin: 'https://evil.example', host: 'app.example', 'x-forwarded-proto': 'https' }, ''),
+      'https://app.example'
+    );
+    assert.equal(
+      resolveSafeAppBaseUrl({ origin: 'javascript:alert(1)', host: 'bad host/path' }, 'data:text/html,hi'),
+      'http://localhost:3000'
+    );
+  });
+
+  it('normalizes Stripe subscription statuses and updates the webhook cache accurately', () => {
+    assert.equal(isActiveSubscriptionStatus(normalizeStripeSubscriptionStatus('active')), true);
+    assert.equal(isActiveSubscriptionStatus(normalizeStripeSubscriptionStatus('trialing')), true);
+    assert.equal(isActiveSubscriptionStatus(normalizeStripeSubscriptionStatus('past_due')), false);
+    assert.equal(isActiveSubscriptionStatus(normalizeStripeSubscriptionStatus('canceled')), false);
+
+    subscriptionCache.clear();
+    updateSubscriptionCacheFromStripeSub('Member@Example.com', {
+      id: 'sub_123',
+      customer: 'cus_123',
+      status: 'active',
+      items: { data: [{ current_period_end: 1900000000 }] },
+      cancel_at_period_end: false,
+    });
+
+    const cached = subscriptionCache.get('member@example.com');
+    assert.ok(cached);
+    assert.equal(cached.status, 'active');
+    assert.equal(cached.customerId, 'cus_123');
+    assert.equal(cached.currentPeriodEnd, 1900000000);
+  });
+});
+
+

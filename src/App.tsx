@@ -21,6 +21,7 @@ import {
   GLOBAL_CONTRIBUTORS, 
   PARTICIPANT_PROFILES, 
   INITIAL_EVENTS, 
+  INITIAL_STAKE_POSITIONS,
   COVENANT_METADATA,
   PAID_APPS_CATALOG,
   INITIAL_APP_SUBSCRIPTIONS,
@@ -38,14 +39,76 @@ import {
   AppSubscription,
   AppCreditRedemption,
   SpotifyPlaylist,
-  StreamSessionEvent
+  StreamSessionEvent,
+  StakePosition
 } from './types/covenant';
-import { Sparkles, ExternalLink, Heart, Shield, Cpu, Github } from 'lucide-react';
+import {
+  SECONDS_PER_DAY,
+  calculateAccruedYield,
+  calculateEarlyUnlockPenalty,
+  calculateGovernanceWeight,
+  getParticipantStakingSummary,
+  getTierConfig,
+  resolveStakingTier
+} from './lib/stakingEngine';
+import { Sparkles, ExternalLink, AlertTriangle } from 'lucide-react';
 import { AiAgentProvider } from './context/AiAgentContext';
 import { AuthProvider } from './context/AuthContext';
+import { MembershipProvider, useMembership } from './context/MembershipContext';
 import { FloatingAiCompanion } from './components/FloatingAiCompanion';
+import { PaywallGate } from './components/PaywallGate';
 
-export default function App() {
+interface ErrorBoundaryProps {
+  children: React.ReactNode;
+}
+
+interface ErrorBoundaryState {
+  hasError: boolean;
+  message: string;
+}
+
+class AppErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundaryState> {
+  declare props: Readonly<ErrorBoundaryProps>;
+  public state: ErrorBoundaryState = { hasError: false, message: '' };
+
+  constructor(props: ErrorBoundaryProps) {
+    super(props);
+  }
+
+  static getDerivedStateFromError(error: Error): ErrorBoundaryState {
+    return { hasError: true, message: error?.message || 'Unexpected rendering error.' };
+  }
+
+  componentDidCatch(error: Error) {
+    console.error('Application ErrorBoundary caught:', error);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-screen bg-[#07090e] text-slate-100 flex items-center justify-center p-6">
+          <div className="max-w-md w-full rounded-xl bg-[#0d121f] border border-slate-800 p-6 space-y-3 text-center">
+            <AlertTriangle className="w-6 h-6 text-amber-400 mx-auto" />
+            <h1 className="font-cinzel text-lg font-bold text-white">Display Recovery</h1>
+            <p className="text-xs text-slate-400">{this.state.message}</p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs"
+            >
+              Reload Application
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+function CovenantWorkspace() {
+  const { membership, previewPaywall } = useMembership();
+  const [ownerStripeDismissed, setOwnerStripeDismissed] = useState(false);
   const [activeTab, setActiveTab] = useState<'pillars' | 'engine' | 'apps' | 'music' | 'ai' | 'contributors' | 'rewards' | 'contract'>('pillars');
   const [rounds, setRounds] = useState<FederatedRound[]>(INITIAL_ROUNDS);
   const [activeRoundId, setActiveRoundId] = useState<number>(4);
@@ -58,16 +121,28 @@ export default function App() {
   const [redemptions, setRedemptions] = useState<AppCreditRedemption[]>(INITIAL_APP_REDEMPTIONS);
   const [playlists, setPlaylists] = useState<SpotifyPlaylist[]>(INITIAL_SPOTIFY_PLAYLISTS);
   const [streamSessions, setStreamSessions] = useState<StreamSessionEvent[]>(INITIAL_STREAM_SESSIONS);
+  const [stakePositions, setStakePositions] = useState<StakePosition[]>(INITIAL_STAKE_POSITIONS);
+  const [stakingYieldMinted, setStakingYieldMinted] = useState<number>(81);
   const [totalUtcBurned, setTotalUtcBurned] = useState<number>(145);
   const [totalUtcSlashed, setTotalUtcSlashed] = useState<number>(1000);
 
-  // Calculate live minted UTC from verified contributions + genesis rounds + stream rewards
+  // Calculate live minted UTC from verified contributions + genesis rounds + stream rewards + staking yields
   const totalUtcMinted = 2450 + 3420 + 4190 + contributions
     .filter(c => c.verified && !c.isOutlier)
     .reduce((sum, c) => sum + c.rewardAmount, 0) +
-    streamSessions.reduce((sum, ss) => sum + ss.totalTokensMinted, 0);
+    streamSessions.reduce((sum, ss) => sum + ss.totalTokensMinted, 0) +
+    Math.round(stakingYieldMinted);
 
-  const handleAddContribution = (newContrib: Contribution) => {
+  const handleAddContribution = (incomingContrib: Contribution) => {
+    const stakingSummary = getParticipantStakingSummary(stakePositions, incomingContrib.participant);
+    const boostedReward = incomingContrib.isOutlier
+      ? incomingContrib.rewardAmount
+      : Math.round((incomingContrib.rewardAmount * stakingSummary.flRewardMultiplierBps) / 10000);
+    const newContrib: Contribution = {
+      ...incomingContrib,
+      rewardAmount: boostedReward
+    };
+
     setContributions(prev => [newContrib, ...prev]);
 
     // Update or add profile
@@ -342,10 +417,279 @@ export default function App() {
     setEvents(prev => [event, ...prev]);
   };
 
+  const generateTxHash = () =>
+    '0x' + Array.from({ length: 64 }, () => Math.floor(Math.random() * 16).toString(16)).join('');
+
+  const syncProfileStakingMetrics = (
+    nextPositions: StakePosition[],
+    wallet: string,
+    deltaTotalRewards = 0,
+    deltaYieldEarned = 0
+  ) => {
+    const summary = getParticipantStakingSummary(nextPositions, wallet);
+    setProfiles(prev =>
+      prev.map(p => {
+        if (p.wallet.toLowerCase() !== wallet.toLowerCase()) return p;
+        return {
+          ...p,
+          totalRewardsEarned: Math.max(0, Math.round(((p.totalRewardsEarned || 0) + deltaTotalRewards) * 100) / 100),
+          stakedUtc: summary.stakedUtc,
+          stakingTier: summary.highestTier,
+          governanceWeight: summary.governanceWeight,
+          stakingYieldEarned: Math.round(((p.stakingYieldEarned || 0) + deltaYieldEarned) * 100) / 100
+        };
+      })
+    );
+  };
+
+  const handleStakeTokens = (
+    wallet: string,
+    amountUtc: number,
+    lockDays: 30 | 90 | 180 | 365
+  ): { ok: boolean; error?: string; position?: StakePosition } => {
+    const profile = profiles.find(p => p.wallet.toLowerCase() === wallet.toLowerCase());
+    if (!profile) return { ok: false, error: 'Contributor wallet not found.' };
+    if (profile.blacklisted) return { ok: false, error: 'Blacklisted accounts cannot stake.' };
+
+    const tier = resolveStakingTier(amountUtc, lockDays);
+    if (!tier) return { ok: false, error: 'Minimum stake is 100 UTC for at least 30 days.' };
+
+    const availableLiquid = Math.max(
+      0,
+      Math.floor((profile.totalRewardsEarned || 0) - (profile.appCreditsSpent || 0) - (profile.stakedUtc || 0))
+    );
+    if (amountUtc > availableLiquid) {
+      return { ok: false, error: `Insufficient liquid UTC (${availableLiquid.toLocaleString()} UTC available).` };
+    }
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const unlockAt = nowSec + lockDays * SECONDS_PER_DAY;
+    const governanceWeight = calculateGovernanceWeight(amountUtc, lockDays, tier);
+    const nextNum = stakePositions.length + 1;
+    const newPosition: StakePosition = {
+      id: `STK-${String(nextNum).padStart(3, '0')}`,
+      participant: profile.wallet,
+      githubHandle: profile.githubHandle,
+      amountUtc,
+      lockDays,
+      tier: tier.id,
+      stakedAt: nowSec,
+      unlockAt,
+      lastClaimAt: nowSec,
+      claimedYieldUtc: 0,
+      governanceWeight,
+      flRewardMultiplierBps: tier.flRewardMultiplierBps,
+      apyBps: tier.apyBps,
+      active: true
+    };
+
+    const nextPositions = [newPosition, ...stakePositions];
+    setStakePositions(nextPositions);
+    syncProfileStakingMetrics(nextPositions, profile.wallet);
+
+    handleAddEvent({
+      id: 'evt-stake-' + Date.now(),
+      name: 'TokensStaked',
+      blockNumber: 19842150 + stakePositions.length,
+      txHash: generateTxHash(),
+      timestamp: nowSec,
+      details: {
+        positionId: newPosition.id,
+        participant: profile.wallet,
+        amountUtc: `${amountUtc.toLocaleString()} UTC`,
+        lockDuration: `${lockDays} Days`,
+        tier: `${tier.name} (${(tier.apyBps / 100).toFixed(1)}% APY)`,
+        governanceWeight: `${governanceWeight.toLocaleString()} VP`
+      }
+    });
+
+    return { ok: true, position: newPosition };
+  };
+
+  const handleExtendStakeLock = (
+    positionId: string,
+    newLockDays: 30 | 90 | 180 | 365,
+    additionalAmountUtc: number
+  ): { ok: boolean; error?: string } => {
+    const pos = stakePositions.find(p => p.id === positionId && p.active);
+    if (!pos) return { ok: false, error: 'Active staking position not found.' };
+    if (newLockDays < pos.lockDays) return { ok: false, error: 'Cannot shorten an active lock duration.' };
+    if (newLockDays === pos.lockDays && additionalAmountUtc <= 0) {
+      return { ok: false, error: 'Choose a longer lock duration or add UTC to upgrade.' };
+    }
+
+    const profile = profiles.find(p => p.wallet.toLowerCase() === pos.participant.toLowerCase());
+    if (!profile) return { ok: false, error: 'Contributor profile not found.' };
+
+    const availableLiquid = Math.max(
+      0,
+      Math.floor((profile.totalRewardsEarned || 0) - (profile.appCreditsSpent || 0) - (profile.stakedUtc || 0))
+    );
+    if (additionalAmountUtc > availableLiquid) {
+      return { ok: false, error: `Insufficient liquid UTC for top-up (${availableLiquid.toLocaleString()} UTC available).` };
+    }
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const pendingYield = calculateAccruedYield(pos, nowSec);
+    const updatedAmount = pos.amountUtc + additionalAmountUtc;
+    const newTier = resolveStakingTier(updatedAmount, newLockDays);
+    if (!newTier) return { ok: false, error: 'Resulting position does not meet minimum tier thresholds.' };
+
+    const newWeight = calculateGovernanceWeight(updatedAmount, newLockDays, newTier);
+    const prevTierName = getTierConfig(pos.tier)?.name ?? pos.tier;
+
+    const nextPositions = stakePositions.map(p =>
+      p.id === positionId
+        ? {
+            ...p,
+            amountUtc: updatedAmount,
+            lockDays: newLockDays,
+            tier: newTier.id,
+            unlockAt: nowSec + newLockDays * SECONDS_PER_DAY,
+            lastClaimAt: nowSec,
+            claimedYieldUtc: Math.round((p.claimedYieldUtc + pendingYield) * 100) / 100,
+            governanceWeight: newWeight,
+            flRewardMultiplierBps: newTier.flRewardMultiplierBps,
+            apyBps: newTier.apyBps
+          }
+        : p
+    );
+
+    setStakePositions(nextPositions);
+    if (pendingYield > 0) {
+      setStakingYieldMinted(prev => prev + pendingYield);
+    }
+    syncProfileStakingMetrics(nextPositions, profile.wallet, pendingYield, pendingYield);
+
+    handleAddEvent({
+      id: 'evt-extend-' + Date.now(),
+      name: 'StakeLockExtended',
+      blockNumber: 19842155 + events.length,
+      txHash: generateTxHash(),
+      timestamp: nowSec,
+      details: {
+        positionId,
+        participant: profile.wallet,
+        newPrincipal: `${updatedAmount.toLocaleString()} UTC`,
+        newLockDuration: `${newLockDays} Days`,
+        tierTransition: `${prevTierName} -> ${newTier.name}`,
+        newGovernanceWeight: `${newWeight.toLocaleString()} VP`,
+        settledYield: `${pendingYield.toFixed(2)} UTC`
+      }
+    });
+
+    return { ok: true };
+  };
+
+  const handleClaimStakingYield = (
+    positionId: string
+  ): { ok: boolean; yieldUtc?: number; error?: string } => {
+    const pos = stakePositions.find(p => p.id === positionId && p.active);
+    if (!pos) return { ok: false, error: 'Active staking position not found.' };
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const yieldUtc = calculateAccruedYield(pos, nowSec);
+    if (yieldUtc <= 0) return { ok: false, error: 'No staking yield accrued yet.' };
+
+    const nextPositions = stakePositions.map(p =>
+      p.id === positionId
+        ? {
+            ...p,
+            lastClaimAt: nowSec,
+            claimedYieldUtc: Math.round((p.claimedYieldUtc + yieldUtc) * 100) / 100
+          }
+        : p
+    );
+
+    setStakePositions(nextPositions);
+    setStakingYieldMinted(prev => prev + yieldUtc);
+    syncProfileStakingMetrics(nextPositions, pos.participant, yieldUtc, yieldUtc);
+
+    handleAddEvent({
+      id: 'evt-yield-' + Date.now(),
+      name: 'StakingYieldClaimed',
+      blockNumber: 19842160 + events.length,
+      txHash: generateTxHash(),
+      timestamp: nowSec,
+      details: {
+        positionId,
+        participant: pos.participant,
+        yieldMinted: `${yieldUtc.toFixed(2)} UTC`,
+        tier: getTierConfig(pos.tier)?.name ?? pos.tier
+      }
+    });
+
+    return { ok: true, yieldUtc };
+  };
+
+  const handleUnstakeTokens = (
+    positionId: string
+  ): {
+    ok: boolean;
+    returnedUtc?: number;
+    slashedUtc?: number;
+    paidYieldUtc?: number;
+    error?: string;
+  } => {
+    const pos = stakePositions.find(p => p.id === positionId && p.active);
+    if (!pos) return { ok: false, error: 'Active staking position not found.' };
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const settlement = calculateEarlyUnlockPenalty(pos, nowSec);
+
+    const nextPositions = stakePositions.map(p =>
+      p.id === positionId
+        ? {
+            ...p,
+            active: false,
+            lastClaimAt: nowSec,
+            claimedYieldUtc: Math.round((p.claimedYieldUtc + settlement.paidYieldUtc) * 100) / 100
+          }
+        : p
+    );
+
+    setStakePositions(nextPositions);
+    if (settlement.paidYieldUtc > 0) {
+      setStakingYieldMinted(prev => prev + settlement.paidYieldUtc);
+    }
+    if (settlement.slashUtc > 0) {
+      setTotalUtcSlashed(prev => prev + settlement.slashUtc);
+    }
+
+    const netRewardDelta = settlement.paidYieldUtc - settlement.slashUtc;
+    syncProfileStakingMetrics(nextPositions, pos.participant, netRewardDelta, settlement.paidYieldUtc);
+
+    handleAddEvent({
+      id: 'evt-unstake-' + Date.now(),
+      name: 'TokensUnstaked',
+      blockNumber: 19842165 + events.length,
+      txHash: generateTxHash(),
+      timestamp: nowSec,
+      details: {
+        positionId,
+        participant: pos.participant,
+        returnedPrincipal: `${settlement.returnedPrincipalUtc.toLocaleString()} UTC`,
+        paidYield: `${settlement.paidYieldUtc.toFixed(2)} UTC`,
+        slashedPenalty: `${settlement.slashUtc.toLocaleString()} UTC`,
+        exitType: settlement.isEarly ? 'Early Unlock (15% Slash)' : 'Matured Lock (0% Penalty)'
+      }
+    });
+
+    return {
+      ok: true,
+      returnedUtc: settlement.returnedPrincipalUtc,
+      slashedUtc: settlement.slashUtc,
+      paidYieldUtc: settlement.paidYieldUtc
+    };
+  };
+
+  if (!membership?.hasAccess || previewPaywall) {
+    return <PaywallGate />;
+  }
+
   return (
-    <AuthProvider>
-      <AiAgentProvider activeTab={activeTab}>
-        <div className="min-h-screen bg-[#07090e] text-slate-100 flex flex-col font-sans selection:bg-amber-500/30 selection:text-amber-200 relative">
+    <AiAgentProvider activeTab={activeTab}>
+      <div className="min-h-screen bg-[#07090e] text-slate-100 flex flex-col font-sans selection:bg-amber-500/30 selection:text-amber-200 relative">
         {/* Top Header & Ticker */}
         <Header
           activeTab={activeTab}
@@ -355,6 +699,27 @@ export default function App() {
           totalContributorsCount={contributors.length}
           totalEventsCount={events.length}
         />
+
+        {/* Owner Stripe Configuration Notice (only shown to owner if STRIPE_SECRET_KEY is not yet set) */}
+        {membership.plan === 'owner' && !membership.stripeConfigured && !ownerStripeDismissed && (
+          <div className="border-b border-amber-500/30 bg-amber-950/25 px-4 py-2.5 text-xs text-amber-200">
+            <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
+              <span>
+                Owner Notice: Your $2.99/month paywall is active for visitors. Add{' '}
+                <code className="font-mono text-amber-300">STRIPE_SECRET_KEY</code> (and optional{' '}
+                <code className="font-mono text-amber-300">STRIPE_WEBHOOK_SECRET</code> /{' '}
+                <code className="font-mono text-amber-300">PROMO_ACCESS_CODES</code>) in Settings → Secrets to accept live card subscriptions.
+              </span>
+              <button
+                type="button"
+                onClick={() => setOwnerStripeDismissed(true)}
+                className="text-amber-300 hover:text-white font-mono text-[11px] shrink-0"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Main Content Body */}
         <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-8">
@@ -413,11 +778,20 @@ export default function App() {
               onBurnTokens={handleBurnTokens}
               onAddEvent={handleAddEvent}
               onNavigateToApps={() => setActiveTab('apps')}
+              onNavigateToStaking={() => setActiveTab('contract')}
               onFaucetClaim={handleFaucetClaim}
             />
           )}
           {activeTab === 'contract' && (
-            <ContractExplorerTab events={events} />
+            <ContractExplorerTab
+              events={events}
+              profiles={profiles}
+              stakePositions={stakePositions}
+              onStakeTokens={handleStakeTokens}
+              onExtendStakeLock={handleExtendStakeLock}
+              onClaimStakingYield={handleClaimStakingYield}
+              onUnstakeTokens={handleUnstakeTokens}
+            />
           )}
         </main>
 
@@ -467,7 +841,18 @@ export default function App() {
           </div>
         </footer>
       </div>
-      </AiAgentProvider>
-    </AuthProvider>
+    </AiAgentProvider>
+  );
+}
+
+export default function App() {
+  return (
+    <AppErrorBoundary>
+      <AuthProvider>
+        <MembershipProvider>
+          <CovenantWorkspace />
+        </MembershipProvider>
+      </AuthProvider>
+    </AppErrorBoundary>
   );
 }

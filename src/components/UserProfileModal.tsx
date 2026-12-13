@@ -29,7 +29,8 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
   ];
 
   const appCreditsSpent = profile.appCreditsSpent || 0;
-  const availableCredit = Math.max(0, profile.totalRewardsEarned - appCreditsSpent);
+  const stakedUtc = profile.stakedUtc || 0;
+  const availableCredit = Math.max(0, Math.floor(profile.totalRewardsEarned - appCreditsSpent - stakedUtc));
   const streamEarned = profile.streamingRewardsEarned || 0;
 
   return (

@@ -74,7 +74,8 @@ export const AppCreditsTab: React.FC<AppCreditsTabProps> = ({
   const currentProfile = profiles.find(p => p.wallet.toLowerCase() === selectedWallet.toLowerCase()) || profiles[0];
   const currentTotalEarned = currentProfile ? currentProfile.totalRewardsEarned : 0;
   const currentCreditsSpent = currentProfile ? (currentProfile.appCreditsSpent || 0) : 0;
-  const currentAvailableBalance = Math.max(0, currentTotalEarned - currentCreditsSpent);
+  const currentStakedUtc = currentProfile ? (currentProfile.stakedUtc || 0) : 0;
+  const currentAvailableBalance = Math.max(0, Math.floor(currentTotalEarned - currentCreditsSpent - currentStakedUtc));
 
   // Filtered catalog
   const filteredApps = apps.filter(app => {

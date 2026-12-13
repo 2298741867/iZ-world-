@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
-import { auth, authFetch, signInWithGoogle, logOut } from '../lib/firebase';
+import { auth, authFetch, signInWithGoogle, logOut, syncUserDisplayProfile } from '../lib/firebase';
 
 export interface DbUserProfile {
   id: number;
@@ -69,6 +69,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setFirebaseUser(user);
       setAuthLoading(false);
       if (user) {
+        void syncUserDisplayProfile(user);
         await refreshProfile();
       } else {
         setDbUser(null);

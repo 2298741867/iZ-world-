@@ -1,23 +1,69 @@
 import React, { useState } from 'react';
 import { 
-  Terminal, Code, Copy, Check, ExternalLink, Search, 
-  Play, BookOpen, Layers, CheckCircle2, Shield, AlertCircle
+  Terminal, Copy, Check, ExternalLink, Search, 
+  Layers, CheckCircle2, Shield, Lock
 } from 'lucide-react';
 import { FULL_SOLIDITY_SOURCE } from '../data/contractSource';
 import { COVENANT_METADATA } from '../data/covenantData';
-import { ContractEvent } from '../types/covenant';
+import type { ContractEvent, ParticipantProfile, StakePosition } from '../types/covenant';
+import { StakingVaultPanel } from './StakingVaultPanel';
+import {
+  EARLY_UNLOCK_PENALTY_BPS,
+  STAKING_TIERS,
+  formatBpsAsMultiplier,
+  formatBpsAsPercent,
+  getParticipantStakingSummary,
+  summarizeStakingPool,
+} from '../lib/stakingEngine';
 
 interface ContractExplorerProps {
   events: ContractEvent[];
+  profiles: ParticipantProfile[];
+  stakePositions: StakePosition[];
+  onStakeTokens: (
+    wallet: string,
+    amountUtc: number,
+    lockDays: 30 | 90 | 180 | 365
+  ) => { ok: boolean; error?: string; position?: StakePosition };
+  onExtendStakeLock: (
+    positionId: string,
+    newLockDays: 30 | 90 | 180 | 365,
+    additionalAmountUtc: number
+  ) => { ok: boolean; error?: string };
+  onClaimStakingYield: (
+    positionId: string
+  ) => { ok: boolean; yieldUtc?: number; error?: string };
+  onUnstakeTokens: (
+    positionId: string
+  ) => {
+    ok: boolean;
+    returnedUtc?: number;
+    slashedUtc?: number;
+    paidYieldUtc?: number;
+    error?: string;
+  };
 }
 
-export const ContractExplorerTab: React.FC<ContractExplorerProps> = ({ events }) => {
+export const ContractExplorerTab: React.FC<ContractExplorerProps> = ({
+  events,
+  profiles,
+  stakePositions,
+  onStakeTokens,
+  onExtendStakeLock,
+  onClaimStakingYield,
+  onUnstakeTokens,
+}) => {
   const [copiedCode, setCopiedCode] = useState(false);
   const [codeSearch, setCodeSearch] = useState('');
-  const [activeSubTab, setActiveSubTab] = useState<'source' | 'abi' | 'events' | 'execution'>('source');
+  const [activeSubTab, setActiveSubTab] = useState<'staking' | 'source' | 'abi' | 'events' | 'execution'>('staking');
 
   // Interactive Read state
-  const [readMethod, setReadMethod] = useState<'metadata' | 'philosophy' | 'policy' | 'round4' | 'tokenomics' | 'streamRewards'>('metadata');
+  const [readMethod, setReadMethod] = useState<
+    'metadata' | 'philosophy' | 'policy' | 'round4' | 'tokenomics' | 'streamRewards' | 'stakingTiers' | 'stakingStats' | 'governanceWeights'
+  >('stakingStats');
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const stakingPoolSummary = summarizeStakingPool(stakePositions, nowSec);
 
   const handleCopyCode = () => {
     navigator.clipboard.writeText(FULL_SOLIDITY_SOURCE);
@@ -66,8 +112,20 @@ export const ContractExplorerTab: React.FC<ContractExplorerProps> = ({ events })
         </div>
       </div>
 
-      {/* Sub tabs: Source, Web3 Read / ABI, Live Events */}
-      <div className="flex items-center gap-2 border-b border-slate-800 pb-2">
+      {/* Sub tabs: Staking Vault, Source, Web3 Read / ABI, Live Events, Execution */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-slate-800 pb-2">
+        <button
+          onClick={() => setActiveSubTab('staking')}
+          className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all flex items-center gap-1.5 ${
+            activeSubTab === 'staking'
+              ? 'bg-amber-500/20 text-amber-200 border border-amber-500/40'
+              : 'text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <Lock className="w-3.5 h-3.5 text-amber-400" />
+          <span>Staking & Tier Vault</span>
+        </button>
+
         <button
           onClick={() => setActiveSubTab('source')}
           className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
@@ -99,8 +157,8 @@ export const ContractExplorerTab: React.FC<ContractExplorerProps> = ({ events })
           }`}
         >
           <span>Live Contract Events</span>
-          <span className="px-1.5 py-0.2 rounded-full text-[10px] font-mono bg-purple-500/20 text-purple-300">
-            {events.length}
+          <span className="font-mono tabular-nums text-[11px] text-purple-300">
+            ({events.length})
           </span>
         </button>
 
@@ -116,6 +174,18 @@ export const ContractExplorerTab: React.FC<ContractExplorerProps> = ({ events })
           <span>Execution & Deployment Readiness</span>
         </button>
       </div>
+
+      {/* VIEW 0: Staking & Tier Vault */}
+      {activeSubTab === 'staking' && (
+        <StakingVaultPanel
+          profiles={profiles}
+          stakePositions={stakePositions}
+          onStakeTokens={onStakeTokens}
+          onExtendStakeLock={onExtendStakeLock}
+          onClaimStakingYield={onClaimStakingYield}
+          onUnstakeTokens={onUnstakeTokens}
+        />
+      )}
 
       {/* VIEW 1: Solidity Source Code */}
       {activeSubTab === 'source' && (
@@ -262,6 +332,57 @@ export const ContractExplorerTab: React.FC<ContractExplorerProps> = ({ events })
             </button>
 
             <button
+              onClick={() => setReadMethod('stakingStats')}
+              className={`w-full text-left p-3 rounded-xl border text-xs font-mono transition-all ${
+                readMethod === 'stakingStats'
+                  ? 'bg-amber-500/15 border-amber-500/40 text-amber-200'
+                  : 'bg-slate-900/50 border-slate-800 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <div className="font-semibold text-white flex items-center justify-between">
+                <span>stakingVaultStats()</span>
+                <span className="text-[10px] text-amber-400">live view</span>
+              </div>
+              <p className="text-[11px] text-slate-400 mt-1 font-sans">
+                Reads live totalStakedUtc, totalGovernanceWeight, weighted APY, and early-exit slash rate.
+              </p>
+            </button>
+
+            <button
+              onClick={() => setReadMethod('stakingTiers')}
+              className={`w-full text-left p-3 rounded-xl border text-xs font-mono transition-all ${
+                readMethod === 'stakingTiers'
+                  ? 'bg-amber-500/15 border-amber-500/40 text-amber-200'
+                  : 'bg-slate-900/50 border-slate-800 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <div className="font-semibold text-white flex items-center justify-between">
+                <span>getTierConfig(StakingTier)</span>
+                <span className="text-[10px] text-amber-400">view</span>
+              </div>
+              <p className="text-[11px] text-slate-400 mt-1 font-sans">
+                Returns minimum stake, lock duration, APY, FL reward boost, and governance multiplier per tier.
+              </p>
+            </button>
+
+            <button
+              onClick={() => setReadMethod('governanceWeights')}
+              className={`w-full text-left p-3 rounded-xl border text-xs font-mono transition-all ${
+                readMethod === 'governanceWeights'
+                  ? 'bg-indigo-500/15 border-indigo-500/40 text-indigo-200'
+                  : 'bg-slate-900/50 border-slate-800 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <div className="font-semibold text-white flex items-center justify-between">
+                <span>getGovernanceWeight(address)</span>
+                <span className="text-[10px] text-indigo-400">live view</span>
+              </div>
+              <p className="text-[11px] text-slate-400 mt-1 font-sans">
+                Queries live lock-weighted voting power and FL reward multiplier for registered contributors.
+              </p>
+            </button>
+
+            <button
               onClick={() => setReadMethod('streamRewards')}
               className={`w-full text-left p-3 rounded-xl border text-xs font-mono transition-all ${
                 readMethod === 'streamRewards'
@@ -285,6 +406,60 @@ export const ContractExplorerTab: React.FC<ContractExplorerProps> = ({ events })
               <Terminal className="w-4 h-4 text-emerald-400" />
               <span>Execution Output & Decoded Return Values</span>
             </h3>
+
+            {readMethod === 'stakingStats' && (
+              <div className="p-4 rounded-xl bg-slate-950 border border-amber-500/30 font-mono text-xs space-y-2 text-slate-300 tabular-nums">
+                <div className="text-amber-400 font-semibold">Decoded State: FederatedRewardsV2 Staking Vault</div>
+                <div><span className="text-slate-500">totalStakedUtc:</span> {stakingPoolSummary.totalStakedUtc.toLocaleString()} * 10^18 ({stakingPoolSummary.totalStakedUtc.toLocaleString()} UTC)</div>
+                <div><span className="text-slate-500">totalGovernanceWeight:</span> {stakingPoolSummary.totalGovernanceWeight.toLocaleString()} VP</div>
+                <div><span className="text-slate-500">activePositions:</span> {stakingPoolSummary.activePositionsCount} ({stakingPoolSummary.uniqueStakers} unique stakers)</div>
+                <div><span className="text-slate-500">weightedAverageApyBps:</span> {stakingPoolSummary.weightedApyBps} ({formatBpsAsPercent(stakingPoolSummary.weightedApyBps)})</div>
+                <div><span className="text-slate-500">pendingAccruedYieldUtc:</span> {stakingPoolSummary.totalPendingYieldUtc.toFixed(2)} UTC</div>
+                <div><span className="text-slate-500">EARLY_UNLOCK_PENALTY_BPS:</span> {EARLY_UNLOCK_PENALTY_BPS} (15.0% principal slash)</div>
+              </div>
+            )}
+
+            {readMethod === 'stakingTiers' && (
+              <div className="p-4 rounded-xl bg-slate-950 border border-amber-500/30 font-mono text-xs space-y-2.5 text-slate-300 tabular-nums">
+                <div className="text-amber-400 font-semibold">Decoded Mapping: tierConfigs[StakingTier]</div>
+                {STAKING_TIERS.map((tier) => (
+                  <div key={tier.id} className="border-b border-slate-800/80 pb-2 last:border-b-0 last:pb-0">
+                    <div className="text-white font-semibold">
+                      [{tier.tierIndex}] {tier.name}
+                    </div>
+                    <div className="pl-3 text-slate-400">
+                      minStakeUtc: <span className="text-slate-200">{tier.minStakeUtc.toLocaleString()} UTC</span> · minLockDays: <span className="text-slate-200">{tier.minLockDays}d</span>
+                    </div>
+                    <div className="pl-3 text-slate-400">
+                      apyBps: <span className="text-emerald-400">{tier.apyBps} ({formatBpsAsPercent(tier.apyBps)})</span> · flRewardMultiplierBps: <span className="text-cyan-300">{tier.flRewardMultiplierBps} ({formatBpsAsMultiplier(tier.flRewardMultiplierBps)})</span> · govMultBps: <span className="text-indigo-300">{tier.governanceMultiplierBps} ({formatBpsAsMultiplier(tier.governanceMultiplierBps)})</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {readMethod === 'governanceWeights' && (
+              <div className="p-4 rounded-xl bg-slate-950 border border-indigo-500/30 font-mono text-xs space-y-2 text-slate-300 tabular-nums">
+                <div className="text-indigo-300 font-semibold">Decoded Mapping: participantGovernanceWeight[address]</div>
+                {profiles.map((p) => {
+                  const summary = getParticipantStakingSummary(stakePositions, p.wallet);
+                  return (
+                    <div key={p.wallet} className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/60 pb-1.5 last:border-b-0">
+                      <span className="text-slate-300">
+                        @{p.githubHandle} ({p.wallet.slice(0, 6)}...{p.wallet.slice(-4)})
+                      </span>
+                      <span>
+                        <span className="text-indigo-300 font-semibold">{summary.governanceWeight.toLocaleString()} VP</span>
+                        <span className="text-slate-500"> · </span>
+                        <span className="text-cyan-300">{formatBpsAsMultiplier(summary.flRewardMultiplierBps)} FL</span>
+                        <span className="text-slate-500"> · </span>
+                        <span className="text-amber-300">{summary.stakedUtc.toLocaleString()} UTC</span>
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
 
             {readMethod === 'streamRewards' && (
               <div className="p-4 rounded-xl bg-slate-950 border border-emerald-500/30 font-mono text-xs space-y-2 text-slate-300">
@@ -429,7 +604,9 @@ export const ContractExplorerTab: React.FC<ContractExplorerProps> = ({ events })
                 <li>Submit local training gradient updates with custom accuracy and steps</li>
                 <li>Simulate Circom ZK-SNARK proof generation and TEE hardware attestations</li>
                 <li>Run Byzantine-robust median calculations with outlier slashing</li>
-                <li>Finalize rounds and mint Universal Trust Coin ($UTC) tokens</li>
+                <li>Finalize rounds and mint Universal Trust Coin ($UTC) tokens with active staking tier boosts</li>
+                <li>Lock UTC tokens into 30–365 day staking tiers to earn up to 48% APY and amplified governance weight</li>
+                <li>Claim staking yield, extend lock periods to upgrade tiers, or unstake with early-exit slash enforcement</li>
                 <li>Burn UTC tokens to vote on governance proposals</li>
                 <li>Register new global contributors into the immutable registry</li>
               </ul>
