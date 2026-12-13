@@ -1,14 +1,25 @@
 import React, { useState } from 'react';
-import { Shield, Sparkles, Cpu, Award, BookOpen, Users, Terminal, Check, Copy, ExternalLink, Store, Music, Radio, LogIn, LogOut, CreditCard, Eye } from 'lucide-react';
+import { Shield, Sparkles, Cpu, Award, BookOpen, Users, Terminal, Check, Copy, ExternalLink, Store, Music, Radio, LogIn, LogOut, CreditCard, Eye, MessageSquare } from 'lucide-react';
 import { COVENANT_METADATA } from '../data/covenantData';
 import { useAiAgent } from '../context/AiAgentContext';
 import { useAuth } from '../context/AuthContext';
 import { useMembership } from '../context/MembershipContext';
 import { CreditMonitor } from './CreditMonitor';
 
+export type CovenantTabId =
+  | 'pillars'
+  | 'engine'
+  | 'apps'
+  | 'music'
+  | 'ai'
+  | 'chat'
+  | 'contributors'
+  | 'rewards'
+  | 'contract';
+
 interface HeaderProps {
-  activeTab: 'pillars' | 'engine' | 'apps' | 'music' | 'ai' | 'contributors' | 'rewards' | 'contract';
-  setActiveTab: (tab: 'pillars' | 'engine' | 'apps' | 'music' | 'ai' | 'contributors' | 'rewards' | 'contract') => void;
+  activeTab: CovenantTabId;
+  setActiveTab: (tab: CovenantTabId) => void;
   totalUtcMinted: number;
   activeRoundId: number;
   totalContributorsCount: number;
@@ -307,6 +318,19 @@ export const Header: React.FC<HeaderProps> = ({
                 Live + Grounding
               </span>
             )}
+          </button>
+
+          <button
+            id="tab-btn-chat"
+            onClick={() => setActiveTab('chat')}
+            className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-sm font-medium transition-all whitespace-nowrap shrink-0 ${
+              activeTab === 'chat'
+                ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 shadow-sm'
+                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 border border-transparent'
+            }`}
+          >
+            <MessageSquare className="w-4 h-4 text-emerald-400" />
+            <span>Google Chat</span>
           </button>
 
           <button

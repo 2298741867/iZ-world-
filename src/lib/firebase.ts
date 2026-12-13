@@ -12,12 +12,51 @@ import {
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+const firestoreDatabaseId =
+  (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId ||
+  'ai-studio-federatedairewar-588a6e92-e091-4c21-9c08-71fa55710e9f';
+export const db = getFirestore(app, firestoreDatabaseId);
 export const auth = getAuth(app);
 export const googleAuthProvider = new GoogleAuthProvider();
 
+export const GOOGLE_CHAT_SCOPES = [
+  'https://www.googleapis.com/auth/chat.spaces.readonly',
+  'https://www.googleapis.com/auth/chat.messages.readonly',
+  'https://www.googleapis.com/auth/chat.messages.create',
+  'https://www.googleapis.com/auth/chat.memberships.readonly',
+] as const;
+
+const chatAuthProvider = new GoogleAuthProvider();
+for (const scope of GOOGLE_CHAT_SCOPES) {
+  chatAuthProvider.addScope(scope);
+}
+chatAuthProvider.setCustomParameters({ prompt: 'consent select_account' });
+
+// Strict in-memory cache for Google Workspace OAuth access token (never localStorage/sessionStorage)
+let cachedChatAccessToken: string | null = null;
+
+export const getChatAccessToken = (): string | null => cachedChatAccessToken;
+
+export const clearChatAccessToken = (): void => {
+  cachedChatAccessToken = null;
+};
+
 export const signInWithGoogle = () => signInWithPopup(auth, googleAuthProvider);
-export const logOut = () => signOut(auth);
+
+export const signInWithGoogleChat = async (): Promise<{ user: User; accessToken: string }> => {
+  const result = await signInWithPopup(auth, chatAuthProvider);
+  const credential = GoogleAuthProvider.credentialFromResult(result);
+  if (!credential?.accessToken) {
+    throw new Error('Google sign-in succeeded, but no Workspace access token was returned.');
+  }
+  cachedChatAccessToken = credential.accessToken;
+  return { user: result.user, accessToken: credential.accessToken };
+};
+
+export const logOut = async () => {
+  cachedChatAccessToken = null;
+  await signOut(auth);
+};
 
 export enum OperationType {
   CREATE = 'create',

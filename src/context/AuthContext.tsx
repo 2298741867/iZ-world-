@@ -1,6 +1,15 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
-import { auth, authFetch, signInWithGoogle, logOut, syncUserDisplayProfile } from '../lib/firebase';
+import {
+  auth,
+  authFetch,
+  clearChatAccessToken,
+  getChatAccessToken,
+  logOut,
+  signInWithGoogle,
+  signInWithGoogleChat,
+  syncUserDisplayProfile,
+} from '../lib/firebase';
 
 export interface DbUserProfile {
   id: number;
@@ -31,7 +40,11 @@ interface AuthContextValue {
   recentRewards: UtcRewardLedgerEntry[];
   authLoading: boolean;
   authError: string | null;
+  chatAccessToken: string | null;
+  chatAuthError: string | null;
   signIn: () => Promise<void>;
+  connectChat: () => Promise<string | null>;
+  disconnectChat: () => void;
   signOutUser: () => Promise<void>;
   refreshProfile: () => Promise<void>;
   applyUtcDelta: (delta: number, role: 'host' | 'listener') => void;
@@ -45,6 +58,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [recentRewards, setRecentRewards] = useState<UtcRewardLedgerEntry[]>([]);
   const [authLoading, setAuthLoading] = useState(true);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [chatAccessToken, setChatAccessToken] = useState<string | null>(() => getChatAccessToken());
+  const [chatAuthError, setChatAuthError] = useState<string | null>(null);
 
   const refreshProfile = useCallback(async () => {
     if (!auth.currentUser) {
@@ -69,9 +84,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setFirebaseUser(user);
       setAuthLoading(false);
       if (user) {
+        setChatAccessToken(getChatAccessToken());
         void syncUserDisplayProfile(user);
         await refreshProfile();
       } else {
+        clearChatAccessToken();
+        setChatAccessToken(null);
+        setChatAuthError(null);
         setDbUser(null);
         setRecentRewards([]);
       }
@@ -89,8 +108,32 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, []);
 
+  const connectChat = useCallback(async (): Promise<string | null> => {
+    try {
+      setChatAuthError(null);
+      const { accessToken } = await signInWithGoogleChat();
+      setChatAccessToken(accessToken);
+      return accessToken;
+    } catch (err: any) {
+      console.error('Google Chat sign-in failed:', err);
+      setChatAuthError(
+        err?.message || 'Google Chat authorization was cancelled or blocked by popup settings.'
+      );
+      return null;
+    }
+  }, []);
+
+  const disconnectChat = useCallback(() => {
+    clearChatAccessToken();
+    setChatAccessToken(null);
+    setChatAuthError(null);
+  }, []);
+
   const signOutUser = useCallback(async () => {
     try {
+      clearChatAccessToken();
+      setChatAccessToken(null);
+      setChatAuthError(null);
       await logOut();
       setDbUser(null);
       setRecentRewards([]);
@@ -125,7 +168,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         recentRewards,
         authLoading,
         authError,
+        chatAccessToken,
+        chatAuthError,
         signIn,
+        connectChat,
+        disconnectChat,
         signOutUser,
         refreshProfile,
         applyUtcDelta,

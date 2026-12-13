@@ -6,7 +6,8 @@
  */
 
 import React, { useState } from 'react';
-import { Header } from './components/Header';
+import { Header, type CovenantTabId } from './components/Header';
+import { GoogleChatTab } from './components/GoogleChatTab';
 import { PillarsTab } from './components/PillarsTab';
 import { FederatedEngineTab } from './components/FederatedEngineTab';
 import { AppCreditsTab } from './components/AppCreditsTab';
@@ -109,7 +110,7 @@ class AppErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundary
 function CovenantWorkspace() {
   const { membership, previewPaywall } = useMembership();
   const [ownerStripeDismissed, setOwnerStripeDismissed] = useState(false);
-  const [activeTab, setActiveTab] = useState<'pillars' | 'engine' | 'apps' | 'music' | 'ai' | 'contributors' | 'rewards' | 'contract'>('pillars');
+  const [activeTab, setActiveTab] = useState<CovenantTabId>('pillars');
   const [rounds, setRounds] = useState<FederatedRound[]>(INITIAL_ROUNDS);
   const [activeRoundId, setActiveRoundId] = useState<number>(4);
   const [contributions, setContributions] = useState<Contribution[]>(INITIAL_CONTRIBUTIONS_R4);
@@ -760,6 +761,14 @@ function CovenantWorkspace() {
               onAddContribution={handleAddContribution}
               onAddEvent={handleAddEvent}
               onNavigateToRound={() => setActiveTab('engine')}
+            />
+          )}
+          {activeTab === 'chat' && (
+            <GoogleChatTab
+              activeRoundId={activeRoundId}
+              totalUtcMinted={totalUtcMinted}
+              totalContributorsCount={contributors.length}
+              activeStakesCount={stakePositions.filter((s) => s.active).length}
             />
           )}
           {activeTab === 'contributors' && (

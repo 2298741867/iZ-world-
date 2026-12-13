@@ -6,9 +6,11 @@ import {
 } from 'lucide-react';
 import { useAiAgent } from '../context/AiAgentContext';
 
+import type { CovenantTabId } from './Header';
+
 interface FloatingAiCompanionProps {
-  onNavigateToTab: (tab: 'pillars' | 'engine' | 'apps' | 'music' | 'ai' | 'contributors' | 'rewards' | 'contract') => void;
-  activeTab: 'pillars' | 'engine' | 'apps' | 'music' | 'ai' | 'contributors' | 'rewards' | 'contract';
+  onNavigateToTab: (tab: CovenantTabId) => void;
+  activeTab: CovenantTabId;
 }
 
 const TAB_NAMES: Record<string, { label: string; icon: string; questions: string[] }> = {
@@ -55,6 +57,15 @@ const TAB_NAMES: Record<string, { label: string; icon: string; questions: string
       'What AI models power the Covenant suite?',
       'How does Google Search and Maps grounding work?',
       'Can I transcribe audio files directly?'
+    ]
+  },
+  chat: {
+    label: 'Google Chat Workspace Bridge',
+    icon: '💬',
+    questions: [
+      'How do I connect my Google Workspace Chat spaces?',
+      'Why does Google Chat require a Workspace account?',
+      'How do I post a Round #4 summary to a team space?'
     ]
   },
   contributors: {

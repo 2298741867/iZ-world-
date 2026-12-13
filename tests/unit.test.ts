@@ -45,6 +45,12 @@ import {
   verifyPromoCode,
   verifyPromoPassToken,
 } from '../src/lib/billingEngine.ts';
+import {
+  classifyGoogleChatError,
+  formatChatTimestamp,
+  isConsumerGmailEmail,
+  validateSpaceResourceName,
+} from '../src/lib/googleChat.ts';
 
 describe('iZ-world- server security & Gemini error helpers', () => {
   it('timingSafeMatch compares secrets accurately across lengths', () => {
@@ -353,5 +359,52 @@ describe('iZ-world- Membership Billing & Paywall Engine ($2.99/mo)', () => {
     assert.equal(cached.currentPeriodEnd, 1900000000);
   });
 });
+
+describe('iZ-world- Google Chat Workspace Bridge helpers', () => {
+  it('validates Google Chat space resource names and blocks path traversal', () => {
+    assert.equal(validateSpaceResourceName('spaces/AAAABBBB123'), 'spaces/AAAABBBB123');
+    assert.equal(validateSpaceResourceName(' spaces/covenant-round-4 '), 'spaces/covenant-round-4');
+    assert.throws(() => validateSpaceResourceName('spaces/../users/me'), /Invalid Google Chat space/i);
+    assert.throws(() => validateSpaceResourceName('invalid/123'), /Invalid Google Chat space/i);
+  });
+
+  it('detects consumer Gmail accounts vs Business/Enterprise Workspace domains', () => {
+    assert.equal(isConsumerGmailEmail('izzieslaton420@gmail.com'), true);
+    assert.equal(isConsumerGmailEmail('User@GoogleMail.com'), true);
+    assert.equal(isConsumerGmailEmail('alice@izzianity27.com'), false);
+    assert.equal(isConsumerGmailEmail(null), false);
+  });
+
+  it('classifies HTTP 404 Chat App Not Found, 401 token expiry, and Workspace prerequisites accurately', () => {
+    const notFound = classifyGoogleChatError(
+      404,
+      JSON.stringify({
+        error: {
+          code: 404,
+          message:
+            'Google Chat app not found. To create a Chat app, you must turn on the Chat API and configure the app in the Google Cloud console.',
+        },
+      })
+    );
+    assert.equal(notFound.kind, 'chat_app_not_configured');
+    assert.match(notFound.message, /Google Chat app not found/i);
+
+    const expired = classifyGoogleChatError(401, JSON.stringify({ error: { message: 'Invalid Credentials' } }));
+    assert.equal(expired.kind, 'token_expired');
+
+    const workspaceReq = classifyGoogleChatError(
+      400,
+      JSON.stringify({ error: { message: 'Google Chat is not enabled for consumer Gmail accounts.' } })
+    );
+    assert.equal(workspaceReq.kind, 'workspace_required');
+  });
+
+  it('formats ISO message timestamps gracefully and falls back cleanly on missing dates', () => {
+    assert.equal(formatChatTimestamp(undefined), 'Just now');
+    assert.equal(formatChatTimestamp('not-a-date'), 'Just now');
+    assert.notEqual(formatChatTimestamp('2026-12-12T20:30:00.000Z'), 'Just now');
+  });
+});
+
 
 
