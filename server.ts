@@ -1554,7 +1554,8 @@ async function setupServer() {
 
   if (useStaticDist) {
     app.use(express.static(distPath));
-    app.get('*', (_req, res) => {
+    app.use((req, res, next) => {
+      if (req.method !== 'GET' && req.method !== 'HEAD') return next();
       res.sendFile(distIndex);
     });
   } else {
