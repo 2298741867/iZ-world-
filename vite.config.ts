@@ -4,8 +4,39 @@ import path from 'path';
 import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
+  const publicOrigin = (process.env.APP_URL || 'http://localhost:3000').replace(/\/$/, '');
   return {
-    plugins: [react(), tailwindcss()],
+    plugins: [
+      react(),
+      tailwindcss(),
+      {
+        name: 'inject-public-origin',
+        transformIndexHtml: {
+          order: 'pre',
+          handler(html: string, ctx: { server?: unknown }) {
+            if (!ctx.server) return html;
+            return html.replaceAll('__PUBLIC_ORIGIN__', publicOrigin);
+          },
+        },
+      },
+    ],
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks(id: string) {
+            if (id.includes('node_modules/react-dom') || id.includes('node_modules/react/')) {
+              return 'react';
+            }
+            if (id.includes('node_modules/firebase') || id.includes('node_modules/@firebase')) {
+              return 'firebase';
+            }
+            if (id.includes('node_modules/d3') || id.includes('node_modules/recharts')) {
+              return 'charts';
+            }
+          },
+        },
+      },
+    },
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),

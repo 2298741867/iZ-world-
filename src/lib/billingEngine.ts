@@ -192,7 +192,14 @@ export function resolveSafeAppBaseUrl(
   }
 
   if (host && safeHostPattern.test(host)) {
-    const proto = forwardedProto === 'https' || forwardedProto === 'http' ? forwardedProto : 'https';
+    const hostname = host.replace(/:\d{1,5}$/, '').toLowerCase();
+    const isLocalHost = hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1';
+    const proto =
+      forwardedProto === 'https' || forwardedProto === 'http'
+        ? forwardedProto
+        : isLocalHost
+          ? 'http'
+          : 'https';
     candidates.push(`${proto}://${host}`);
   }
 

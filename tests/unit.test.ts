@@ -64,6 +64,16 @@ import {
   isConsumerGmailEmail,
   validateSpaceResourceName,
 } from '../src/lib/googleChat.ts';
+import {
+  KEEP_THE_LIGHTS_ON_URL,
+  SUPPORT_DONATE_PAGE_URL,
+  VERIFIED_SUPPORT_LINKS,
+} from '../src/lib/supportLinks.ts';
+import {
+  buildRobotsTxt,
+  buildSitemapXml,
+  injectPublicOrigin,
+} from '../src/lib/seoDocuments.ts';
 
 async function withTestServer(run: (baseUrl: string) => Promise<void>): Promise<void> {
   const server = await new Promise<http.Server>((resolve) => {
@@ -365,6 +375,10 @@ describe('iZ-world- Membership Billing & Paywall Engine ($2.99/mo)', () => {
       'https://app.example'
     );
     assert.equal(
+      resolveSafeAppBaseUrl({ host: '127.0.0.1:3000' }, ''),
+      'http://127.0.0.1:3000'
+    );
+    assert.equal(
       resolveSafeAppBaseUrl({ origin: 'javascript:alert(1)', host: 'bad host/path' }, 'data:text/html,hi'),
       'http://localhost:3000'
     );
@@ -516,7 +530,64 @@ describe('iZ-world- request validation & local channel store', () => {
 
       const creditRes = await fetch(`${baseUrl}/api/credit-monitor/status`);
       assert.equal(creditRes.status, 200);
+
+      const healthRes = await fetch(`${baseUrl}/api/health`);
+      assert.equal(healthRes.status, 200);
+      const healthJson = await healthRes.json();
+      assert.equal(healthJson.status, 'ok');
+      assert.equal(typeof healthJson.geminiConfigured, 'boolean');
+      assert.equal(typeof healthJson.sqlConfigured, 'boolean');
+
+      const missingApi = await fetch(`${baseUrl}/api/does-not-exist`);
+      assert.equal(missingApi.status, 404);
+      const missingJson = await missingApi.json();
+      assert.equal(missingJson.error, 'Not found');
+
+      const robotsRes = await fetch(`${baseUrl}/robots.txt`);
+      assert.equal(robotsRes.status, 200);
+      const robotsText = await robotsRes.text();
+      assert.match(robotsText, /Disallow: \/api\//);
+      assert.match(robotsText, /Sitemap: /);
+
+      const sitemapRes = await fetch(`${baseUrl}/sitemap.xml`);
+      assert.equal(sitemapRes.status, 200);
+      const sitemapText = await sitemapRes.text();
+      assert.match(sitemapText, /<urlset /);
     });
+  });
+});
+
+describe('iZ-world- public SEO documents and verified support links', () => {
+  it('builds robots.txt and sitemap.xml for the public origin only', () => {
+    const robots = buildRobotsTxt('https://federated-ai-rewards-covenant.ai.studio/');
+    assert.match(robots, /Allow: \//);
+    assert.match(robots, /Disallow: \/api\//);
+    assert.match(robots, /Sitemap: https:\/\/federated-ai-rewards-covenant.ai.studio\/sitemap.xml/);
+
+    const sitemap = buildSitemapXml('https://federated-ai-rewards-covenant.ai.studio');
+    assert.match(sitemap, /<loc>https:\/\/federated-ai-rewards-covenant.ai.studio\/<\/loc>/);
+    assert.doesNotMatch(sitemap, /\/api\//);
+  });
+
+  it('injects the public origin into canonical HTML placeholders', () => {
+    const html = injectPublicOrigin(
+      '<link rel="canonical" href="__PUBLIC_ORIGIN__/" />',
+      'https://example.test'
+    );
+    assert.equal(html, '<link rel="canonical" href="https://example.test/" />');
+  });
+
+  it('reuses only verified HTTPS Stripe support links and keeps membership separate', () => {
+    assert.equal(SUPPORT_DONATE_PAGE_URL, 'https://izzianity27.org/donate');
+    assert.equal(KEEP_THE_LIGHTS_ON_URL.startsWith('https://donate.stripe.com/'), true);
+    assert.equal(VERIFIED_SUPPORT_LINKS.length, 3);
+    for (const link of VERIFIED_SUPPORT_LINKS) {
+      assert.equal(link.href.startsWith('https://buy.stripe.com/'), true);
+    }
+    assert.equal(
+      VERIFIED_SUPPORT_LINKS.some((link) => link.href.includes('4gM5kD5tZ2Nd1GK7kYeME0a')),
+      false
+    );
   });
 });
 
