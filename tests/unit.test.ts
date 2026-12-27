@@ -1,15 +1,28 @@
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import { describe, it } from 'node:test';
 import {
+  app,
   isOriginAllowed,
   isTokenAuthorized,
   isTransientGeminiError,
+  MAX_PROMPT_LENGTH,
+  normalizeAudioMime,
+  parseBoundedPrompt,
+  parseGeographicCoordinate,
   recordTokenUsage,
   resolveServerPort,
   serverTokenMetrics,
   timingSafeMatch,
   unwrapGeminiError,
 } from '../server.ts';
+import { isSqlConfigured } from '../src/db/index.ts';
+import {
+  createChannelRecord,
+  getOrCreateUser,
+  listLiveChannels,
+} from '../src/db/channels.ts';
+import { resetMemoryStore } from '../src/db/memoryStore.ts';
 import { normalizeFeatures, scoreTelemetryHealth } from '../src/ml/tensorflowEngine.ts';
 import { CovenantTelemetry } from '../src/telemetry/otel.ts';
 import {
@@ -52,7 +65,27 @@ import {
   validateSpaceResourceName,
 } from '../src/lib/googleChat.ts';
 
+async function withTestServer(run: (baseUrl: string) => Promise<void>): Promise<void> {
+  const server = await new Promise<http.Server>((resolve) => {
+    const listening = app.listen(0, '127.0.0.1', () => resolve(listening));
+  });
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+  try {
+    await run(`http://127.0.0.1:${port}`);
+  } finally {
+    await new Promise<void>((resolve, reject) => {
+      server.close((err) => (err ? reject(err) : resolve()));
+    });
+  }
+}
+
 describe('iZ-world- server security & Gemini error helpers', () => {
+  it('starts session token metrics honestly at zero', () => {
+    assert.equal(serverTokenMetrics.consumedTokens, 0);
+    assert.equal(serverTokenMetrics.apiCallsCount, 0);
+  });
+
   it('timingSafeMatch compares secrets accurately across lengths', () => {
     assert.equal(timingSafeMatch('secret-token-123', 'secret-token-123'), true);
     assert.equal(timingSafeMatch('secret-token-123', 'secret-token-124'), false);
@@ -403,6 +436,87 @@ describe('iZ-world- Google Chat Workspace Bridge helpers', () => {
     assert.equal(formatChatTimestamp(undefined), 'Just now');
     assert.equal(formatChatTimestamp('not-a-date'), 'Just now');
     assert.notEqual(formatChatTimestamp('2026-12-12T20:30:00.000Z'), 'Just now');
+  });
+});
+
+describe('iZ-world- request validation & local channel store', () => {
+  it('bounds prompts, audio MIME types, and geographic coordinates', () => {
+    assert.equal(parseBoundedPrompt('  hello covenant  '), 'hello covenant');
+    assert.equal(parseBoundedPrompt(''), null);
+    assert.equal(parseBoundedPrompt('x'.repeat(MAX_PROMPT_LENGTH + 1)), null);
+    assert.equal(normalizeAudioMime('audio/webm;codecs=opus'), 'audio/webm');
+    assert.equal(normalizeAudioMime('application/javascript'), null);
+    assert.deepEqual(parseGeographicCoordinate(37.77, -122.42), { lat: 37.77, lng: -122.42 });
+    assert.equal(parseGeographicCoordinate(120, 0), 'invalid');
+    assert.equal(parseGeographicCoordinate(undefined, undefined), null);
+  });
+
+  it('uses the in-memory channel ledger when Cloud SQL is not configured', async () => {
+    assert.equal(isSqlConfigured({}), false);
+    resetMemoryStore();
+    const host = await getOrCreateUser('uid-host', 'host@example.com', 'Host Listener');
+    const created = await createChannelRecord({
+      channelCode: 'CH-TEST',
+      hostUserId: host.id,
+      hostName: 'Host Listener',
+      title: 'Night Drive',
+      genre: 'Lo-Fi',
+      platform: 'spotify',
+      playlistUrl: 'https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M',
+      embedUrl: 'https://open.spotify.com/embed/playlist/37i9dQZF1DXcBWIGoYBM5M',
+      description: 'Local fallback channel',
+      discoveryMode: 'both',
+      networkSignature: 'wifi-local',
+      networkLabel: 'Local Dev Wi-Fi',
+      bluetoothBeaconId: null,
+      bluetoothDeviceName: null,
+      currentTrackTitle: 'Night Drive',
+      curatorSplitPercent: 70,
+    });
+    const listed = await listLiveChannels({ networkSignature: 'wifi-local' });
+    assert.equal(listed.length, 1);
+    assert.equal(listed[0].id, created.id);
+    assert.equal(listed[0].isSameWifiOrNetwork, true);
+  });
+
+  it('rejects oversized Gemini prompts and oversized JSON bodies', async () => {
+    await withTestServer(async (baseUrl) => {
+      const oversizedPrompt = await fetch(`${baseUrl}/api/gemini/search`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt: 'x'.repeat(MAX_PROMPT_LENGTH + 1) }),
+      });
+      assert.equal(oversizedPrompt.status, 400);
+
+      const invalidMaps = await fetch(`${baseUrl}/api/gemini/maps`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt: 'nearby labs', lat: 120, lng: 0 }),
+      });
+      assert.equal(invalidMaps.status, 400);
+
+      const invalidAudio = await fetch(`${baseUrl}/api/gemini/transcribe`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ base64Audio: 'AAAA', mimeType: 'application/javascript' }),
+      });
+      assert.equal(invalidAudio.status, 400);
+
+      const hugeBody = await fetch(`${baseUrl}/api/gemini/search`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt: 'x'.repeat(70_000) }),
+      });
+      assert.equal(hugeBody.status, 413);
+
+      const channelsRes = await fetch(`${baseUrl}/api/channels`);
+      assert.equal(channelsRes.status, 200);
+      const channelsJson = await channelsRes.json();
+      assert.equal(Array.isArray(channelsJson.channels), true);
+
+      const creditRes = await fetch(`${baseUrl}/api/credit-monitor/status`);
+      assert.equal(creditRes.status, 200);
+    });
   });
 });
 

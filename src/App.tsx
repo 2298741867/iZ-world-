@@ -144,6 +144,12 @@ function CovenantWorkspace() {
       rewardAmount: boostedReward
     };
 
+    const alreadyParticipatedInRound = contributions.some(
+      (c) =>
+        c.roundId === newContrib.roundId &&
+        c.participant.toLowerCase() === newContrib.participant.toLowerCase()
+    );
+
     setContributions(prev => [newContrib, ...prev]);
 
     // Update or add profile
@@ -165,7 +171,7 @@ function CovenantWorkspace() {
               ...p,
               totalContributions: newContribCount,
               totalRewardsEarned: newContrib.isOutlier ? p.totalRewardsEarned : p.totalRewardsEarned + newContrib.rewardAmount,
-              roundsParticipated: p.roundsParticipated + (newContrib.roundId === activeRoundId ? 0 : 1),
+              roundsParticipated: p.roundsParticipated + (alreadyParticipatedInRound ? 0 : 1),
               totalBytesContributed: newTotalBytes,
               totalSamplesProcessed: newTotalSamples,
               averageAccuracyBps: updatedAccuracy,

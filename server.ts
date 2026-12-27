@@ -80,8 +80,30 @@ export function resolveServerPort(
 }
 
 const app = express();
+app.set('trust proxy', 1);
 const server = http.createServer(app);
 const port = resolveServerPort();
+
+const RATE_WINDOW_MS = 60_000;
+const PER_IP_RATE_LIMIT = Number(process.env.API_RATE_LIMIT || 20);
+const GLOBAL_RATE_LIMIT = Number(process.env.API_GLOBAL_RATE_LIMIT || 120);
+const MAX_RATE_LIMIT_CLIENTS = 5_000;
+const MAX_CONCURRENT_API_REQUESTS = 20;
+export const MAX_PROMPT_LENGTH = 4_000;
+export const MAX_AUDIO_BASE64_LENGTH = 10 * 1024 * 1024;
+export const ALLOWED_AUDIO_MIMES = new Set([
+  'audio/webm',
+  'audio/wav',
+  'audio/mp3',
+  'audio/mpeg',
+  'audio/ogg',
+  'audio/mp4',
+  'audio/x-m4a',
+  'audio/flac',
+]);
+const MAX_LIVE_WS_SESSIONS = Number(process.env.MAX_LIVE_WS_SESSIONS || 10);
+const LIVE_WS_MAX_DURATION_MS = 10 * 60 * 1000;
+const LARGE_JSON_PATHS = new Set(['/api/gemini/transcribe', '/api/search/match']);
 
 // Lazy Stripe client initialized strictly from server-side STRIPE_SECRET_KEY
 let _stripeClient: Stripe | null = null;
@@ -158,8 +180,15 @@ app.post(
   }
 );
 
-app.use(express.json({ limit: '50mb' }));
-app.use(express.urlencoded({ extended: true, limit: '50mb' }));
+const defaultJsonParser = express.json({ limit: '64kb' });
+const largeJsonParser = express.json({ limit: '12mb' });
+app.use((req, res, next) => {
+  if (LARGE_JSON_PATHS.has(req.path)) {
+    return largeJsonParser(req, res, next);
+  }
+  return defaultJsonParser(req, res, next);
+});
+app.use(express.urlencoded({ extended: true, limit: '64kb' }));
 
 app.get('/api/health', (_req, res) => {
   res.status(200).json({
@@ -456,6 +485,103 @@ export function isTokenAuthorized(
   return candidates.some((candidate) => timingSafeMatch(candidate, expected));
 }
 
+export function guardApiAccess(req: express.Request, res: express.Response, next: express.NextFunction) {
+  const origin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+  if (origin && !isOriginAllowed(origin)) {
+    return res.status(403).json({ error: 'Origin not permitted by ALLOWED_ORIGINS policy.' });
+  }
+  const headerKey = typeof req.headers['x-api-key'] === 'string' ? req.headers['x-api-key'] : undefined;
+  const queryToken = typeof req.query?.token === 'string' ? req.query.token : undefined;
+  const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined;
+  if (!isTokenAuthorized(authHeader, queryToken, headerKey)) {
+    return res.status(401).json({ error: 'Unauthorized API request.' });
+  }
+  return next();
+}
+
+const ipRateMap = new Map<string, { windowStartedAt: number; count: number }>();
+let globalRateWindow = { windowStartedAt: Date.now(), count: 0 };
+let activeApiRequests = 0;
+
+export function limitApiResources(req: express.Request, res: express.Response, next: express.NextFunction) {
+  if (activeApiRequests >= MAX_CONCURRENT_API_REQUESTS) {
+    return res.status(503).json({ error: 'Server is busy. Please try again shortly.' });
+  }
+
+  const now = Date.now();
+  if (now - globalRateWindow.windowStartedAt >= RATE_WINDOW_MS) {
+    globalRateWindow = { windowStartedAt: now, count: 0 };
+  }
+  if (globalRateWindow.count >= GLOBAL_RATE_LIMIT) {
+    res.setHeader('Retry-After', Math.ceil((globalRateWindow.windowStartedAt + RATE_WINDOW_MS - now) / 1000));
+    return res.status(429).json({ error: 'Global API rate limit reached. Please retry shortly.' });
+  }
+
+  const ip = req.ip || req.socket.remoteAddress || 'unknown';
+  let entry = ipRateMap.get(ip);
+
+  if (!entry && ipRateMap.size >= MAX_RATE_LIMIT_CLIENTS) {
+    for (const [k, v] of ipRateMap) {
+      if (now - v.windowStartedAt >= RATE_WINDOW_MS) ipRateMap.delete(k);
+    }
+    if (ipRateMap.size >= MAX_RATE_LIMIT_CLIENTS) {
+      return res.status(503).json({ error: 'Rate limiter capacity reached. Please retry shortly.' });
+    }
+  }
+
+  if (!entry || now - entry.windowStartedAt >= RATE_WINDOW_MS) {
+    entry = { windowStartedAt: now, count: 0 };
+  }
+
+  if (entry.count >= PER_IP_RATE_LIMIT) {
+    res.setHeader('Retry-After', Math.ceil((entry.windowStartedAt + RATE_WINDOW_MS - now) / 1000));
+    return res.status(429).json({ error: 'Too many requests. Please try again in a minute.' });
+  }
+
+  entry.count += 1;
+  ipRateMap.set(ip, entry);
+  globalRateWindow.count += 1;
+  activeApiRequests += 1;
+
+  let released = false;
+  const release = () => {
+    if (!released) {
+      released = true;
+      activeApiRequests = Math.max(0, activeApiRequests - 1);
+    }
+  };
+  res.on('finish', release);
+  res.on('close', release);
+
+  return next();
+}
+
+export function parseBoundedPrompt(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > MAX_PROMPT_LENGTH) return null;
+  return trimmed;
+}
+
+export function normalizeAudioMime(mimeType: unknown): string | null {
+  if (typeof mimeType !== 'string') return null;
+  const normalized = mimeType.split(';')[0].trim().toLowerCase();
+  return ALLOWED_AUDIO_MIMES.has(normalized) ? normalized : null;
+}
+
+export function parseGeographicCoordinate(
+  lat: unknown,
+  lng: unknown
+): { lat: number; lng: number } | null | 'invalid' {
+  if (lat === undefined || lng === undefined || lat === null || lng === null) return null;
+  const nLat = Number(lat);
+  const nLng = Number(lng);
+  if (!Number.isFinite(nLat) || !Number.isFinite(nLng) || nLat < -90 || nLat > 90 || nLng < -180 || nLng > 180) {
+    return 'invalid';
+  }
+  return { lat: nLat, lng: nLng };
+}
+
 // Enforce optional origin allowlist when ALLOWED_ORIGINS is explicitly configured
 app.use('/api', (req, res, next) => {
   const origin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
@@ -469,9 +595,9 @@ app.use('/api', (req, res, next) => {
 // Token Usage & Credit Monitor Tracker State
 // ============================================================================
 export const serverTokenMetrics = {
-  totalCapacity: 1000000,
-  consumedTokens: 18450,
-  apiCallsCount: 24,
+  totalCapacity: Number(process.env.TOKEN_SESSION_CAPACITY || 1_000_000),
+  consumedTokens: 0,
+  apiCallsCount: 0,
   rateLimitStatus: 'optimal' as 'optimal' | 'warning' | 'exhausted',
   lastUpdated: Date.now(),
 };
@@ -694,11 +820,13 @@ app.get('/api/credit-monitor/status', (_req, res) => {
 // ============================================================================
 // 1. Google Search Grounding Endpoint (gemini-4-hydrogen with googleSearch tool)
 // ============================================================================
-app.post('/api/gemini/search', async (req, res) => {
+app.post('/api/gemini/search', guardApiAccess, limitApiResources, async (req, res) => {
   try {
-    const { prompt } = req.body;
-    if (!prompt || typeof prompt !== 'string' || !prompt.trim()) {
-      return res.status(400).json({ error: 'Prompt is required' });
+    const cleanPrompt = parseBoundedPrompt(req.body?.prompt);
+    if (!cleanPrompt) {
+      return res.status(400).json({
+        error: `Prompt is required and must be at most ${MAX_PROMPT_LENGTH} characters.`,
+      });
     }
 
     if (!getGeminiApiKey()) {
@@ -712,7 +840,7 @@ app.post('/api/gemini/search', async (req, res) => {
       const { response, modelUsed } = await generateContentWithRetry(
         {
           model: 'gemini-4-hydrogen',
-          contents: prompt.trim(),
+          contents: cleanPrompt,
           config: {
             tools: [{ googleSearch: {} }],
             thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
@@ -752,7 +880,7 @@ app.post('/api/gemini/search', async (req, res) => {
       const { response: fallbackResponse, modelUsed } = await generateContentWithRetry(
         {
           model: 'gemini-4-hydrogen',
-          contents: `Answer this query clearly and concisely using your knowledge: "${prompt.trim()}". Provide an informative, well-structured answer.`,
+          contents: `Answer this query clearly and concisely using your knowledge: "${cleanPrompt}". Provide an informative, well-structured answer.`,
           config: {
             thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           },
@@ -779,11 +907,18 @@ app.post('/api/gemini/search', async (req, res) => {
 // ============================================================================
 // 2. Google Maps Grounding Endpoint (gemini-4-hydrogen with googleMaps tool)
 // ============================================================================
-app.post('/api/gemini/maps', async (req, res) => {
+app.post('/api/gemini/maps', guardApiAccess, limitApiResources, async (req, res) => {
   try {
-    const { prompt, lat, lng } = req.body;
-    if (!prompt || typeof prompt !== 'string' || !prompt.trim()) {
-      return res.status(400).json({ error: 'Prompt is required' });
+    const { lat, lng } = req.body ?? {};
+    const cleanPrompt = parseBoundedPrompt(req.body?.prompt);
+    if (!cleanPrompt) {
+      return res.status(400).json({
+        error: `Prompt is required and must be at most ${MAX_PROMPT_LENGTH} characters.`,
+      });
+    }
+    const coords = parseGeographicCoordinate(lat, lng);
+    if (coords === 'invalid') {
+      return res.status(400).json({ error: 'Coordinates lat/lng must be valid finite geographic values.' });
     }
 
     if (!getGeminiApiKey()) {
@@ -798,25 +933,21 @@ app.post('/api/gemini/maps', async (req, res) => {
         thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       };
 
-      if (lat !== undefined && lng !== undefined && lat !== null && lng !== null) {
-        const parsedLat = Number(lat);
-        const parsedLng = Number(lng);
-        if (Number.isFinite(parsedLat) && Number.isFinite(parsedLng)) {
-          config.toolConfig = {
-            retrievalConfig: {
-              latLng: {
-                latitude: parsedLat,
-                longitude: parsedLng,
-              },
+      if (coords) {
+        config.toolConfig = {
+          retrievalConfig: {
+            latLng: {
+              latitude: coords.lat,
+              longitude: coords.lng,
             },
-          };
-        }
+          },
+        };
       }
 
       const { response, modelUsed } = await generateContentWithRetry(
         {
           model: 'gemini-4-hydrogen',
-          contents: prompt.trim(),
+          contents: cleanPrompt,
           config,
         },
         { fallbackModels: ['gemini-3.1-flash-lite'], maxRetriesPerModel: 1 }
@@ -861,14 +992,11 @@ app.post('/api/gemini/maps', async (req, res) => {
         unwrapGeminiError(mapsToolErr).message
       );
 
-      const locContext =
-        lat !== undefined && lng !== undefined && lat !== null && lng !== null
-          ? ` (Near coordinates: ${lat}, ${lng})`
-          : '';
+      const locContext = coords ? ` (Near coordinates: ${coords.lat}, ${coords.lng})` : '';
       const { response: fallbackResponse, modelUsed } = await generateContentWithRetry(
         {
           model: 'gemini-4-hydrogen',
-          contents: `The user is inquiring about geographic locations: "${prompt.trim()}"${locContext}. Provide an authoritative, well-structured guide to the top places, facilities, research institutions, or centers matching this query with addresses and key highlights.`,
+          contents: `The user is inquiring about geographic locations: "${cleanPrompt}"${locContext}. Provide an authoritative, well-structured guide to the top places, facilities, research institutions, or centers matching this query with addresses and key highlights.`,
           config: {
             thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           },
@@ -895,11 +1023,18 @@ app.post('/api/gemini/maps', async (req, res) => {
 // ============================================================================
 // 3. Audio Transcription Endpoint (gemini-3.5-transcribe with microphone audio)
 // ============================================================================
-app.post('/api/gemini/transcribe', async (req, res) => {
+app.post('/api/gemini/transcribe', guardApiAccess, limitApiResources, async (req, res) => {
   try {
-    const { base64Audio, mimeType = 'audio/webm' } = req.body;
+    const { base64Audio, mimeType = 'audio/webm' } = req.body ?? {};
     if (!base64Audio || typeof base64Audio !== 'string') {
       return res.status(400).json({ error: 'base64Audio is required' });
+    }
+    if (base64Audio.length > MAX_AUDIO_BASE64_LENGTH) {
+      return res.status(413).json({ error: 'Audio payload exceeds maximum allowed size.' });
+    }
+    const normalizedMime = normalizeAudioMime(mimeType);
+    if (!normalizedMime) {
+      return res.status(400).json({ error: 'Unsupported audio MIME type.' });
     }
 
     if (!getGeminiApiKey()) {
@@ -910,7 +1045,7 @@ app.post('/api/gemini/transcribe', async (req, res) => {
 
     const audioPart = {
       inlineData: {
-        mimeType,
+        mimeType: normalizedMime,
         data: base64Audio,
       },
     };
@@ -942,11 +1077,14 @@ app.post('/api/gemini/transcribe', async (req, res) => {
 // ============================================================================
 // 4. Companion Chat Endpoint (gemini-4-hydrogen for instant text Q&A across ecosystem)
 // ============================================================================
-app.post('/api/gemini/companion-chat', async (req, res) => {
+app.post('/api/gemini/companion-chat', guardApiAccess, limitApiResources, async (req, res) => {
   try {
-    const { message, history = [], activeTab = 'pillars' } = req.body;
-    if (!message || typeof message !== 'string' || !message.trim()) {
-      return res.status(400).json({ error: 'Message is required' });
+    const { history = [], activeTab = 'pillars' } = req.body ?? {};
+    const cleanMessage = parseBoundedPrompt(req.body?.message);
+    if (!cleanMessage) {
+      return res.status(400).json({
+        error: `Message is required and must be at most ${MAX_PROMPT_LENGTH} characters.`,
+      });
     }
 
     if (!getGeminiApiKey()) {
@@ -979,7 +1117,7 @@ Tone & Instructions:
     const sanitizedHistory: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
     if (Array.isArray(history)) {
       for (const item of history.slice(-8)) {
-        const text = typeof item?.text === 'string' ? item.text.trim() : '';
+        const text = typeof item?.text === 'string' ? item.text.trim().slice(0, MAX_PROMPT_LENGTH) : '';
         if (!text || text.startsWith('Error:')) continue;
         const role: 'user' | 'model' = item?.sender === 'user' ? 'user' : 'model';
         // Ensure first turn is user and roles alternate cleanly
@@ -993,7 +1131,7 @@ Tone & Instructions:
       }
     }
 
-    const userTurnText = `[Context: User is on tab "${activeTab}"] ${message.trim()}`;
+    const userTurnText = `[Context: User is on tab "${activeTab}"] ${cleanMessage}`;
     const lastTurn = sanitizedHistory[sanitizedHistory.length - 1];
     if (lastTurn && lastTurn.role === 'user') {
       lastTurn.parts[0].text += `\n${userTurnText}`;
@@ -1255,7 +1393,7 @@ app.patch('/api/channels/:id/playback', requireAuth, async (req: AuthRequest, re
 // ============================================================================
 // 4C. Multimodal Smart Search & Match (gemini-embedding-2)
 // ============================================================================
-app.post('/api/search/match', async (req, res) => {
+app.post('/api/search/match', guardApiAccess, limitApiResources, async (req, res) => {
   try {
     if (!getGeminiApiKey()) {
       return res.status(500).json({
@@ -1264,6 +1402,20 @@ app.post('/api/search/match', async (req, res) => {
     }
 
     const { queryText, imageBase64, imageMimeType, audioBase64, audioMimeType } = req.body || {};
+    if (typeof queryText === 'string' && queryText.trim().length > MAX_PROMPT_LENGTH) {
+      return res.status(400).json({
+        error: `Search query must be at most ${MAX_PROMPT_LENGTH} characters.`,
+      });
+    }
+    if (typeof imageBase64 === 'string' && imageBase64.length > MAX_AUDIO_BASE64_LENGTH) {
+      return res.status(413).json({ error: 'Image payload exceeds maximum allowed size.' });
+    }
+    if (typeof audioBase64 === 'string' && audioBase64.length > MAX_AUDIO_BASE64_LENGTH) {
+      return res.status(413).json({ error: 'Audio payload exceeds maximum allowed size.' });
+    }
+    if (audioBase64 && !normalizeAudioMime(audioMimeType || 'audio/webm')) {
+      return res.status(400).json({ error: 'Unsupported audio MIME type.' });
+    }
     if (!queryText && !imageBase64 && !audioBase64) {
       return res.status(400).json({
         error: 'Provide a mood/vibe query, cover image, or audio clip to run Smart Search & Match.',
@@ -1333,8 +1485,9 @@ app.post('/api/search/match', async (req, res) => {
 // ============================================================================
 // 5. WebSocket Servers: Live Voice (gemini-3.8-live) & Channel Sync (/api/channels/ws)
 // ============================================================================
-const wss = new WebSocketServer({ noServer: true });
-const channelWss = new WebSocketServer({ noServer: true });
+const wss = new WebSocketServer({ noServer: true, maxPayload: 2 * 1024 * 1024 });
+const channelWss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
+let activeLiveSessions = 0;
 
 server.on('upgrade', (request, socket, head) => {
   const origin = typeof request.headers.origin === 'string' ? request.headers.origin : undefined;
@@ -1345,6 +1498,14 @@ server.on('upgrade', (request, socket, head) => {
   }
   const reqPath = (request.url || '').split('?')[0];
   if (reqPath === '/api/live') {
+    const parsedUrl = new URL(request.url || '/api/live', `http://${request.headers.host || 'localhost'}`);
+    const queryToken = parsedUrl.searchParams.get('token') || undefined;
+    const headerKey = typeof request.headers['x-api-key'] === 'string' ? request.headers['x-api-key'] : undefined;
+    if (!isTokenAuthorized(typeof request.headers.authorization === 'string' ? request.headers.authorization : undefined, queryToken, headerKey)) {
+      socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+      socket.destroy();
+      return;
+    }
     wss.handleUpgrade(request, socket, head, (ws) => {
       wss.emit('connection', ws, request);
     });
@@ -1358,13 +1519,17 @@ server.on('upgrade', (request, socket, head) => {
 });
 
 wss.on('connection', (clientWs) => {
-  console.log('Client connected to Live Voice API WebSocket');
-
   const sendToClient = (payload: Record<string, any>) => {
     if (clientWs.readyState === WebSocket.OPEN) {
       clientWs.send(JSON.stringify(payload));
     }
   };
+
+  if (activeLiveSessions >= MAX_LIVE_WS_SESSIONS) {
+    sendToClient({ type: 'error', message: 'Live voice capacity reached. Please try again shortly.' });
+    clientWs.close(1013, 'Capacity reached');
+    return;
+  }
 
   if (!getGeminiApiKey()) {
     sendToClient({
@@ -1375,8 +1540,15 @@ wss.on('connection', (clientWs) => {
     return;
   }
 
+  activeLiveSessions += 1;
+  console.log(`Client connected to Live Voice API WebSocket (active=${activeLiveSessions})`);
+
   let isClientClosed = false;
   let activeSession: any = null;
+  const sessionTimer = setTimeout(() => {
+    sendToClient({ type: 'error', message: 'Live voice session time limit reached.' });
+    clientWs.close(1000, 'Session duration limit');
+  }, LIVE_WS_MAX_DURATION_MS);
 
   const connectLiveWithRetry = async () => {
     const liveConfig = {
@@ -1505,11 +1677,11 @@ Style: Speak naturally, warmly, insightfully, and concisely (1 to 3 spoken sente
       sessionPromise
         .then((session) => {
           if (isClientClosed || !session) return;
-          if (msg.type === 'audio' && msg.audio) {
+          if (msg.type === 'audio' && typeof msg.audio === 'string' && msg.audio) {
             session.sendRealtimeInput({
               audio: { data: msg.audio, mimeType: 'audio/pcm;rate=16000' },
             });
-          } else if (msg.type === 'text' && msg.text) {
+          } else if (msg.type === 'text' && typeof msg.text === 'string' && msg.text.length <= MAX_PROMPT_LENGTH) {
             session.sendRealtimeInput({
               text: msg.text,
             });
@@ -1525,6 +1697,8 @@ Style: Speak naturally, warmly, insightfully, and concisely (1 to 3 spoken sente
 
   clientWs.on('close', () => {
     isClientClosed = true;
+    clearTimeout(sessionTimer);
+    activeLiveSessions = Math.max(0, activeLiveSessions - 1);
     if (activeSession) {
       try {
         activeSession.close();
@@ -1569,6 +1743,13 @@ async function setupServer() {
 
   // Final Express error handler so unhandled route exceptions never crash the container
   app.use((err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    const status = Number(err?.status || err?.statusCode);
+    if (status === 413 || err?.type === 'entity.too.large') {
+      if (!res.headersSent) {
+        res.status(413).json({ error: 'Request body exceeds the allowed size.' });
+      }
+      return;
+    }
     console.error('Unhandled Express route error:', err);
     if (!res.headersSent) {
       res.status(500).json({ error: 'Internal server error. Please try again.' });
@@ -1585,6 +1766,8 @@ async function setupServer() {
     );
   });
 }
+
+export { app };
 
 const isUnitTestRun =
   process.env.NODE_ENV === 'test' ||
