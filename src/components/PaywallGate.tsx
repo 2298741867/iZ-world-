@@ -13,31 +13,36 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useMembership } from '../context/MembershipContext';
+import {
+  KEEP_THE_LIGHTS_ON_URL,
+  SUPPORT_DONATE_PAGE_URL,
+  VERIFIED_SUPPORT_LINKS,
+} from '../lib/supportLinks';
 
 const PLATFORM_PILLARS = [
   {
     index: '01',
-    title: 'Federated AI Engine & Byzantine Defense',
+    title: 'Nine Pillars learning portal',
     detail:
-      'Submit local model gradients with simulated Circom ZK proofs, TEE attestations, and median outlier slashing.',
+      'Read the Covenant doctrine and explore how each pillar maps to the federated learning simulator.',
   },
   {
     index: '02',
-    title: 'Staking & Tiered Governance Vault',
+    title: 'Federated AI Engine',
     detail:
-      'Lock Universal Trust Coin ($UTC) across 30 to 365-day tiers to earn up to 48% APY, 2.25x federated boosts, and voting weight.',
+      'Run local training rounds with Byzantine-robust aggregation, contributor review, and a live activity ledger.',
   },
   {
     index: '03',
-    title: 'Proof-of-Listen Music & Live Channels',
+    title: 'Live music rooms',
     detail:
-      'Stream Spotify and YouTube Music playlists with synchronized listener rooms and dual curator/listener UTC payouts.',
+      'Join synchronized Spotify and YouTube Music listening rooms with curator and listener activity tracking.',
   },
   {
     index: '04',
     title: 'Multimodal AI Intelligence & Voice Suite',
     detail:
-      'Access real-time voice conversations, semantic discovery, search grounding, and the full Solidity contract explorer.',
+      'Use Gemini-backed search grounding, maps grounding, transcription, companion chat, and live voice tools.',
   },
 ];
 
@@ -124,8 +129,8 @@ export const PaywallGate: React.FC = () => {
 
       {/* Minimal Top Bar */}
       <header className="border-b border-slate-800/80 bg-[#090d16]">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-4 flex items-center justify-between gap-3 min-w-0">
-          <span className="font-cinzel text-sm sm:text-lg font-bold text-white tracking-wide min-w-0 truncate">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-4 flex items-start sm:items-center justify-between gap-3 min-w-0">
+          <span className="font-cinzel text-sm sm:text-lg font-bold text-white tracking-wide min-w-0 leading-snug">
             Universal AI Consciousness Covenant
           </span>
 
@@ -193,16 +198,16 @@ export const PaywallGate: React.FC = () => {
           <div className="lg:col-span-7 flex flex-col justify-between space-y-8">
             <div className="space-y-4">
               <p className="text-xs font-mono text-amber-400 tracking-wide">
-                Nine Pillars Doctrine · Federated AI · Universal Trust Coin ($UTC)
+                Nine Pillars Doctrine · Federated AI · Monthly membership
               </p>
               <h1
                 className="font-cinzel text-3xl sm:text-4xl lg:text-[2.65rem] font-bold text-white leading-tight"
                 style={{ textWrap: 'balance' }}
               >
-                Collective AI Training, Tiered Staking, and Sovereign Rewards
+                Learn the Covenant, train together, and use the AI suite
               </h1>
               <p className="text-sm sm:text-base text-slate-300 leading-relaxed max-w-2xl">
-                Built by Izzuddin Stonewall Slaton (izzie) and the Covenant Collective. Join as a monthly member to access the full federated learning simulator, tiered UTC staking vault, live synchronized music rooms, and multimodal AI tools.
+                Built by Izzuddin Stonewall Slaton (izzie) and Izzianity27 LLC. A $2.99/month membership unlocks the federated learning simulator, live music rooms, and multimodal AI tools.
               </p>
             </div>
 
@@ -248,11 +253,11 @@ export const PaywallGate: React.FC = () => {
                 <ul className="space-y-2.5 text-xs text-slate-300 border-t border-slate-800/80 pt-5">
                   <li className="flex items-center gap-2">
                     <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                    <span>Unlimited access to all 8 Covenant modules</span>
+                    <span>Unlimited access to all Covenant modules</span>
                   </li>
                   <li className="flex items-center gap-2">
                     <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                    <span>Live Staking & Tier Vault + Solidity ABI Explorer</span>
+                    <span>Federated learning simulator and contract explorer</span>
                   </li>
                   <li className="flex items-center gap-2">
                     <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
@@ -405,6 +410,49 @@ export const PaywallGate: React.FC = () => {
             </div>
           </div>
         </div>
+
+        <section className="mt-12 rounded-xl border border-slate-800 bg-[#0d121f] p-6 sm:p-8 space-y-4" aria-labelledby="support-heading">
+          <div className="space-y-2">
+            <h2 id="support-heading" className="font-cinzel text-xl font-bold text-white">
+              Optional voluntary support
+            </h2>
+            <p className="text-sm text-slate-300 leading-relaxed max-w-3xl">
+              Membership is the $2.99/month Stripe subscription above. If you want to support hosting and related project costs without joining, use the existing Izzianity27 support links. These payments do not unlock Covenant access.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-3">
+            {VERIFIED_SUPPORT_LINKS.map((link) => (
+              <a
+                key={link.id}
+                href={link.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2 text-xs font-semibold text-slate-100 hover:border-amber-400/60 hover:text-white"
+              >
+                <span>{link.label}</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            ))}
+            <a
+              href={KEEP_THE_LIGHTS_ON_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2 text-xs font-semibold text-slate-100 hover:border-amber-400/60 hover:text-white"
+            >
+              <span>Keep the lights on</span>
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+            <a
+              href={SUPPORT_DONATE_PAGE_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3.5 py-2 text-xs font-semibold text-amber-200 hover:bg-amber-500/20"
+            >
+              <span>All support options</span>
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+          </div>
+        </section>
       </main>
 
       <footer className="border-t border-slate-800/80 py-5 px-4 text-center text-xs text-slate-500">

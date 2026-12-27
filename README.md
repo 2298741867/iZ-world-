@@ -32,9 +32,9 @@ npm run dev
 | Command | Description |
 | --- | --- |
 | `npm run dev` | Start development server (`tsx server.ts`) |
-| `npm start` | Start server (`tsx server.ts`) |
+| `npm start` | Start the production server (`node server.js`) after `npm run build` |
 | `npm run lint` | Run TypeScript typecheck (`tsc --noEmit`) |
-| `npm run build` | Build production frontend bundle (`vite build`) |
+| `npm run build` | Build the frontend and bundled production server |
 | `npm run journeys` | Run automated web journeys & verification suite |
 
 ## License

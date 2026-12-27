@@ -39,6 +39,12 @@ import {
   verifyPromoPassToken,
   type MembershipRecord,
 } from './src/lib/billingEngine.ts';
+import { isSqlConfigured } from './src/db/index.ts';
+import {
+  buildRobotsTxt,
+  buildSitemapXml,
+  injectPublicOrigin,
+} from './src/lib/seoDocuments.ts';
 
 dotenv.config();
 
@@ -80,6 +86,7 @@ export function resolveServerPort(
 }
 
 const app = express();
+app.disable('x-powered-by');
 app.set('trust proxy', 1);
 const server = http.createServer(app);
 const port = resolveServerPort();
@@ -195,8 +202,18 @@ app.get('/api/health', (_req, res) => {
     status: 'ok',
     port,
     stripeConfigured: Boolean((process.env.STRIPE_SECRET_KEY || '').trim()),
+    geminiConfigured: Boolean(getGeminiApiKey()),
+    sqlConfigured: isSqlConfigured(),
     timestamp: Date.now(),
   });
+});
+
+app.get('/robots.txt', (req, res) => {
+  res.type('text/plain').send(buildRobotsTxt(resolveSafeAppBaseUrl(req.headers)));
+});
+
+app.get('/sitemap.xml', (req, res) => {
+  res.type('application/xml').send(buildSitemapXml(resolveSafeAppBaseUrl(req.headers)));
 });
 
 // ============================================================================
@@ -830,7 +847,7 @@ app.post('/api/gemini/search', guardApiAccess, limitApiResources, async (req, re
     }
 
     if (!getGeminiApiKey()) {
-      return res.status(500).json({
+      return res.status(503).json({
         error: 'Gemini API key is not configured. Please check your API key in the Settings > Secrets panel.',
       });
     }
@@ -922,7 +939,7 @@ app.post('/api/gemini/maps', guardApiAccess, limitApiResources, async (req, res)
     }
 
     if (!getGeminiApiKey()) {
-      return res.status(500).json({
+      return res.status(503).json({
         error: 'Gemini API key is not configured. Please check your API key in the Settings > Secrets panel.',
       });
     }
@@ -1038,7 +1055,7 @@ app.post('/api/gemini/transcribe', guardApiAccess, limitApiResources, async (req
     }
 
     if (!getGeminiApiKey()) {
-      return res.status(500).json({
+      return res.status(503).json({
         error: 'Gemini API key is not configured. Please check your API key in the Settings > Secrets panel.',
       });
     }
@@ -1088,7 +1105,7 @@ app.post('/api/gemini/companion-chat', guardApiAccess, limitApiResources, async 
     }
 
     if (!getGeminiApiKey()) {
-      return res.status(500).json({
+      return res.status(503).json({
         error: 'Gemini API key is not configured. Please check your API key in the Settings > Secrets panel.',
       });
     }
@@ -1396,7 +1413,7 @@ app.patch('/api/channels/:id/playback', requireAuth, async (req: AuthRequest, re
 app.post('/api/search/match', guardApiAccess, limitApiResources, async (req, res) => {
   try {
     if (!getGeminiApiKey()) {
-      return res.status(500).json({
+      return res.status(503).json({
         error: 'Gemini API key is not configured. Please check your API key in Settings > Secrets.',
       });
     }
@@ -1480,6 +1497,10 @@ app.post('/api/search/match', guardApiAccess, limitApiResources, async (req, res
     const formatted = formatGeminiError(error, 'Smart Search & Match failed');
     res.status(formatted.statusCode).json({ error: formatted.message });
   }
+});
+
+app.use('/api', (_req, res) => {
+  res.status(404).json({ error: 'Not found' });
 });
 
 // ============================================================================
@@ -1727,10 +1748,21 @@ async function setupServer() {
   const useStaticDist = process.env.NODE_ENV !== 'development' && fs.existsSync(distIndex);
 
   if (useStaticDist) {
-    app.use(express.static(distPath));
+    const sendPublicIndex = (req: express.Request, res: express.Response) => {
+      const html = injectPublicOrigin(
+        fs.readFileSync(distIndex, 'utf8'),
+        resolveSafeAppBaseUrl(req.headers)
+      );
+      res.type('html').send(html);
+    };
+    app.get(['/', '/index.html'], sendPublicIndex);
+    app.use(express.static(distPath, { index: false }));
     app.use((req, res, next) => {
       if (req.method !== 'GET' && req.method !== 'HEAD') return next();
-      res.sendFile(distIndex);
+      if (req.path.startsWith('/api/')) {
+        return res.status(404).json({ error: 'Not found' });
+      }
+      sendPublicIndex(req, res);
     });
   } else {
     const { createServer: createViteServer } = await import('vite');
