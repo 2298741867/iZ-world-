@@ -6,7 +6,20 @@ declare global {
   var _postgresPool: Pool | undefined;
 }
 
+export function isSqlConfigured(
+  env: Record<string, string | undefined> = process.env
+): boolean {
+  return Boolean(
+    (env['SQL_HOST'] || '').trim() &&
+      (env['SQL_USER'] || '').trim() &&
+      (env['SQL_DB_NAME'] || '').trim()
+  );
+}
+
 export const createPool = () => {
+  if (!isSqlConfigured()) {
+    throw new Error('Cloud SQL is not configured. Set SQL_HOST, SQL_USER, and SQL_DB_NAME.');
+  }
   if (!global._postgresPool) {
     global._postgresPool = new Pool({
       host: process.env['SQL_HOST'],
@@ -24,5 +37,12 @@ export const createPool = () => {
   return global._postgresPool;
 };
 
-const pool = createPool();
-export const db = drizzle(pool, { schema });
+function createUnavailableDb(): ReturnType<typeof drizzle> {
+  return new Proxy({} as ReturnType<typeof drizzle>, {
+    get() {
+      throw new Error('Cloud SQL is not configured. Using the in-memory channel store instead.');
+    },
+  });
+}
+
+export const db = isSqlConfigured() ? drizzle(createPool(), { schema }) : createUnavailableDb();

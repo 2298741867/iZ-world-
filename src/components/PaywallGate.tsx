@@ -124,8 +124,8 @@ export const PaywallGate: React.FC = () => {
 
       {/* Minimal Top Bar */}
       <header className="border-b border-slate-800/80 bg-[#090d16]">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-4 flex items-center justify-between gap-8">
-          <span className="font-cinzel text-base sm:text-lg font-bold text-white tracking-wide whitespace-nowrap shrink-0">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-4 flex items-center justify-between gap-3 min-w-0">
+          <span className="font-cinzel text-sm sm:text-lg font-bold text-white tracking-wide min-w-0 truncate">
             Universal AI Consciousness Covenant
           </span>
 

@@ -17,10 +17,10 @@ interface CreditMonitorProps {
 
 export const CreditMonitor: React.FC<CreditMonitorProps> = ({ onTopUpClick }) => {
   const [stats, setStats] = useState<CreditMonitorStats>({
-    availableTokens: 984500,
+    availableTokens: 1000000,
     totalTokensCapacity: 1000000,
-    tokensUsedSession: 15500,
-    apiCallsCount: 18,
+    tokensUsedSession: 0,
+    apiCallsCount: 0,
     rateLimitStatus: 'optimal',
     lastUpdated: Date.now(),
     geminiModel: 'gemini-4-hydrogen & 3.8-live',

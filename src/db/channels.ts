@@ -1,5 +1,17 @@
 import { and, desc, eq, or, sql } from 'drizzle-orm';
-import { db } from './index.ts';
+import { db, isSqlConfigured } from './index.ts';
+import {
+  memoryCreateChannel,
+  memoryGetChannelById,
+  memoryGetOrCreateUser,
+  memoryGetRecentRewardsForUser,
+  memoryGetUserByUid,
+  memoryListLiveChannels,
+  memoryRecordCrowdUtcPayout,
+  memorySyncChannelListenerCount,
+  memoryUpdateChannelPlayback,
+  memoryUpsertChannelListenerPresence,
+} from './memoryStore.ts';
 import { channelListeners, channels, users, utcRewardLedger } from './schema.ts';
 
 export interface CreateChannelInput {
@@ -27,6 +39,9 @@ export async function getOrCreateUser(
   displayName?: string | null,
   photoUrl?: string | null
 ) {
+  if (!isSqlConfigured()) {
+    return memoryGetOrCreateUser(uid, email, displayName, photoUrl);
+  }
   try {
     const result = await db
       .insert(users)
@@ -54,6 +69,9 @@ export async function getOrCreateUser(
 }
 
 export async function getUserByUid(uid: string) {
+  if (!isSqlConfigured()) {
+    return memoryGetUserByUid(uid);
+  }
   try {
     const rows = await db.select().from(users).where(eq(users.uid, uid)).limit(1);
     return rows[0] || null;
@@ -64,6 +82,9 @@ export async function getUserByUid(uid: string) {
 }
 
 export async function createChannelRecord(input: CreateChannelInput) {
+  if (!isSqlConfigured()) {
+    return memoryCreateChannel(input);
+  }
   try {
     const rows = await db
       .insert(channels)
@@ -103,6 +124,9 @@ export async function listLiveChannels(filters?: {
   networkSignature?: string;
   bluetoothBeaconId?: string;
 }) {
+  if (!isSqlConfigured()) {
+    return memoryListLiveChannels(filters);
+  }
   try {
     const allLive = await db
       .select({
@@ -157,6 +181,9 @@ export async function listLiveChannels(filters?: {
 }
 
 export async function getChannelById(channelId: number) {
+  if (!isSqlConfigured()) {
+    return memoryGetChannelById(channelId);
+  }
   try {
     const rows = await db
       .select({
@@ -210,6 +237,9 @@ export async function updateChannelPlayback(
     networkLabel?: string;
   }
 ) {
+  if (!isSqlConfigured()) {
+    return memoryUpdateChannelPlayback(channelId, hostUserId, updates);
+  }
   try {
     const rows = await db
       .update(channels)
@@ -227,6 +257,9 @@ export async function updateChannelPlayback(
 }
 
 export async function syncChannelListenerCount(channelId: number, activeCount: number) {
+  if (!isSqlConfigured()) {
+    return memorySyncChannelListenerCount(channelId, activeCount);
+  }
   try {
     const rows = await db
       .update(channels)
@@ -250,6 +283,9 @@ export async function upsertChannelListenerPresence(
   connectionMode: 'wifi_network' | 'bluetooth',
   isActive: boolean
 ) {
+  if (!isSqlConfigured()) {
+    return memoryUpsertChannelListenerPresence(channelId, userId, connectionMode, isActive);
+  }
   try {
     const existing = await db
       .select()
@@ -296,6 +332,10 @@ export async function recordCrowdUtcPayout(params: {
   perListenerUtcAmount: number;
   txHash: string;
 }) {
+  if (!isSqlConfigured()) {
+    memoryRecordCrowdUtcPayout(params);
+    return;
+  }
   try {
     const totalChannelMint =
       params.hostUtcAmount + params.perListenerUtcAmount * params.listenerUserIds.length;
@@ -363,6 +403,9 @@ export async function recordCrowdUtcPayout(params: {
 }
 
 export async function getRecentRewardsForUser(userId: number, limit = 15) {
+  if (!isSqlConfigured()) {
+    return memoryGetRecentRewardsForUser(userId, limit);
+  }
   try {
     return await db
       .select({
